@@ -19,4 +19,5 @@ source "$LIB_DIR/registry.sh"
 source "$LIB_DIR/cron.sh"
 
 SERVERCTL_TEST_MODE=0
+load_config
 cron_scheduled_run "${1:-}"

@@ -55,7 +55,13 @@ database_create() {
     fi
   fi
   confirm "Create database $database and a restricted user?" || die "Cancelled." "$EXIT_GENERAL"
-  db_user="u_${database,,}"; db_user=${db_user:0:32}
+  local db_lower=${database,,} db_hash
+  if ((${#db_lower} <= 30)); then
+    db_user="u_${db_lower}"
+  else
+    if has_command sha256sum; then db_hash=$(printf '%s' "$db_lower" | sha256sum | cut -c1-6); else db_hash=$(printf '%s' "$db_lower" | cksum | cut -d' ' -f1 | cut -c1-6); fi
+    db_user="u_${db_lower:0:23}_${db_hash}"
+  fi
   password=$(generate_password)
   sql_file=$(mktemp "$STATE_DIR/.database.XXXXXX.sql"); chmod 0600 "$sql_file"
   printf "CREATE DATABASE \`%s\` CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;\nCREATE USER '%s'@'localhost' IDENTIFIED BY '%s';\nGRANT ALL PRIVILEGES ON \`%s\`.* TO '%s'@'localhost';\nFLUSH PRIVILEGES;\n" "$database" "$db_user" "$password" "$database" "$db_user" > "$sql_file"

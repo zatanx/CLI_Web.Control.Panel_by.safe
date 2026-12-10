@@ -8,9 +8,10 @@ cmd_ssl() {
 ssl_health() {
   local domain=${1:-} cert chain issuer_chain expiry failures=0 redirect
   (($# == 1)) && [[ -n "$domain" ]] || die "Usage: serverctl ssl health DOMAIN" "$EXIT_INVALID_ARGUMENT"
+  domain=${domain,,}
   validate_domain "$domain" || die "Invalid domain." "$EXIT_VALIDATION"; website_exists "$domain" || die "Website not found." "$EXIT_VALIDATION"
   cert="$(root_path /etc/letsencrypt/live)/$domain/cert.pem"; chain="$(root_path /etc/letsencrypt/live)/$domain/fullchain.pem"; issuer_chain="$(root_path /etc/letsencrypt/live)/$domain/chain.pem"
-  [[ -s "$cert" && -s "$chain" ]] || die "Certificate files are missing." "$EXIT_VALIDATION"
+  [[ -s "$cert" && -s "$chain" && -s "$issuer_chain" ]] || die "Certificate files are missing." "$EXIT_VALIDATION"
   openssl x509 -in "$cert" -noout -subject -issuer -startdate -enddate -fingerprint -sha256
   if openssl verify -CApath /etc/ssl/certs -untrusted "$issuer_chain" "$cert" >/dev/null 2>&1; then ok 'Certificate chain verifies'; else error 'Certificate chain verification failed'; ((++failures)); fi
   expiry=$(openssl x509 -in "$cert" -checkend $((30 * 86400)) -noout 2>/dev/null && printf ok || printf soon)
@@ -51,16 +52,22 @@ _ssl_enable_locked() {
   if [[ "$SERVERCTL_TEST_MODE" != 1 && ! -s "/etc/letsencrypt/live/$domain/fullchain.pem" ]]; then
     die "Certificate was not created." "$EXIT_SYSTEM"
   fi
-  ROLLBACK_FILES=(); backup_config_file "$nginx_file"; render_nginx_site "$domain" "$php" yes "$csp" "$upload_limit" "$rate_burst" "$static_cache"
-  if ! validate_nginx; then rollback_configs; die "Nginx rejected the TLS configuration; restored previous config." "$EXIT_VALIDATION"; fi
+  local php_pool="$(php_pool_dir "$php")/$domain.conf"
+  ROLLBACK_FILES=(); backup_config_file "$nginx_file"; backup_config_file "$php_pool"
+  render_php_pool "$domain" "$php" "$user" yes
+  render_nginx_site "$domain" "$php" yes "$csp" "$upload_limit" "$rate_burst" "$static_cache"
+  if ! validate_php_fpm "$php" || ! validate_nginx; then rollback_configs; die "Configuration validation failed for TLS; restored previous config." "$EXIT_VALIDATION"; fi
+  run_cmd systemctl reload "php$php-fpm"
   run_cmd systemctl reload nginx
   update_record_value "$record" SSL yes; commit_configs
   ok "HTTPS enabled: https://$domain"
 }
 
 ssl_status() {
+  require_root
   local requested=${1:-} file domain ssl cert expiry days
   (($# <= 1)) || die "ssl status accepts at most one domain." "$EXIT_INVALID_ARGUMENT"
+  requested=${requested,,}
   [[ -z "$requested" ]] || validate_domain "$requested" || die "Invalid domain." "$EXIT_VALIDATION"
   printf '%-32s %-8s %-24s %s\n' DOMAIN ENABLED EXPIRES DAYS_LEFT
   shopt -s nullglob

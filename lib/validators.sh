@@ -96,7 +96,7 @@ validate_cidr() {
 validate_remote_backup_target() {
   local target=$1
   [[ "$target" != *$'\n'* && "$target" != *$'\r'* && "$target" != *'/../'* && "$target" != */.. && "$target" != *'//'* ]] || return 1
-  [[ "$target" =~ ^[A-Za-z0-9._-]+@[A-Za-z0-9.-]+:/[A-Za-z0-9._/~/-]+$ || "$target" =~ ^/(mnt|media|srv)/[A-Za-z0-9._/-]+$ ]]
+  [[ "$target" =~ ^[A-Za-z0-9][A-Za-z0-9._-]*@[A-Za-z0-9][A-Za-z0-9.-]*:/[A-Za-z0-9._/~/-]+$ || "$target" =~ ^/(mnt|media|srv)/[A-Za-z0-9._/-]+$ ]]
 }
 
 validate_backup_path() {

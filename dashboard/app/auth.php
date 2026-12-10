@@ -123,7 +123,9 @@ function dashboard_login(string $username, string $password, string $bot_token =
     }
     $configured_user = (string) dashboard_config('DASHBOARD_USER', '');
     $hash = (string) dashboard_config('DASHBOARD_PASSWORD_HASH', '');
-    if (!hash_equals($configured_user, $username) || !password_verify($password, $hash)) {
+    $user_matches = hash_equals($configured_user, $username);
+    $password_matches = password_verify($password, $hash);
+    if (!$user_matches || !$password_matches) {
         dashboard_record_login_failure($ip);
         dashboard_audit('LOGIN', 'FAILED', $username);
         return false;
@@ -137,7 +139,7 @@ function dashboard_login(string $username, string $password, string $bot_token =
     return true;
 }
 
-function dashboard_logged_in(): bool
+function dashboard_logged_in(bool $touch_activity = true): bool
 {
     dashboard_session_start();
     if (!isset($_SESSION['user'], $_SESSION['last_activity'])) {
@@ -148,14 +150,16 @@ function dashboard_logged_in(): bool
         dashboard_logout();
         return false;
     }
-    $_SESSION['last_activity'] = time();
+    if ($touch_activity) {
+        $_SESSION['last_activity'] = time();
+    }
     return true;
 }
 
-function dashboard_require_login(bool $json = false): void
+function dashboard_require_login(bool $json = false, bool $touch_activity = true): void
 {
     dashboard_require_https();
-    if (dashboard_logged_in()) {
+    if (dashboard_logged_in($touch_activity)) {
         return;
     }
     if ($json) {
@@ -183,7 +187,14 @@ function dashboard_logout(): void
     $_SESSION = [];
     if (ini_get('session.use_cookies')) {
         $params = session_get_cookie_params();
-        setcookie(session_name(), '', time() - 42000, $params['path'], $params['domain'] ?? '', dashboard_request_is_https(), true);
+        setcookie(session_name(), '', [
+            'expires' => time() - 42000,
+            'path' => $params['path'],
+            'domain' => $params['domain'] ?? '',
+            'secure' => dashboard_request_is_https(),
+            'httponly' => true,
+            'samesite' => 'Strict',
+        ]);
     }
     session_destroy();
 }

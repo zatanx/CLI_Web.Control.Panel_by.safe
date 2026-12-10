@@ -100,8 +100,19 @@ dashboard_bot_protection() {
         "$(record_get "$DASHBOARD_CONFIG_FILE" DASHBOARD_BOT_SITE_KEY || printf '')" \
         "$([[ -n "$configured_secret" ]] && printf configured || printf not-configured)"
       ;;
-    set) (($# == 4 && "$3" == --secret)) || die 'Usage: dashboard bot-protection set PROVIDER SITE_KEY --secret SECRET' "$EXIT_INVALID_ARGUMENT"; dashboard_bot_protection_set "$1" "$2" "$4" ;;
-    *) die 'Usage: dashboard bot-protection <status|set PROVIDER SITE_KEY --secret SECRET>' "$EXIT_INVALID_ARGUMENT" ;;
+    set)
+      if [[ $# -eq 3 && "${3:-}" == --secret-stdin ]]; then
+        local stdin_secret=''
+        IFS= read -r stdin_secret || true
+        stdin_secret=${stdin_secret%$'\r'}
+        dashboard_bot_protection_set "$1" "$2" "$stdin_secret"
+      elif [[ $# -eq 4 && "${3:-}" == --secret ]]; then
+        dashboard_bot_protection_set "$1" "$2" "$4"
+      else
+        die 'Usage: dashboard bot-protection set PROVIDER SITE_KEY <--secret SECRET|--secret-stdin>' "$EXIT_INVALID_ARGUMENT"
+      fi
+      ;;
+    *) die 'Usage: dashboard bot-protection <status|set PROVIDER SITE_KEY <--secret SECRET|--secret-stdin>>' "$EXIT_INVALID_ARGUMENT" ;;
   esac
 }
 
@@ -122,10 +133,32 @@ dashboard_ssl_days() {
 
 dashboard_update_counts() {
   local simulation total security
-  simulation=$(apt-get -s upgrade 2>/dev/null || true)
+  simulation=$(LC_ALL=C apt-get -s upgrade 2>/dev/null || true)
   total=$(grep -c '^Inst ' <<< "$simulation" || true)
   security=$(grep '^Inst ' <<< "$simulation" | grep -Eci 'security|UbuntuESMApps|UbuntuESMInfra' || true)
   printf '%s %s\n' "${total:-0}" "${security:-0}"
+}
+
+dashboard_cached_heavy_metrics() {
+  local cache_file="$DASHBOARD_STATE_DIR/.snapshot-cache" now cache_ts=0 cached_updates=0 cached_sec=0 cached_score=0
+  local security_output
+  now=$(date +%s)
+  if [[ -f "$cache_file" ]]; then
+    read -r cache_ts cached_updates cached_sec cached_score < "$cache_file" 2>/dev/null || true
+    if [[ "$cache_ts" =~ ^[0-9]+$ && $((now - cache_ts)) -lt 300 && "$cached_updates" =~ ^[0-9]+$ && "$cached_sec" =~ ^[0-9]+$ && "$cached_score" =~ ^[0-9]+$ ]]; then
+      printf '%s %s %s\n' "$cached_updates" "$cached_sec" "$cached_score"
+      return 0
+    fi
+  fi
+  read -r cached_updates cached_sec < <(dashboard_update_counts)
+  security_output=$(security_status 2>/dev/null || true)
+  cached_score=$(sed -n 's/^Security Score: \([0-9][0-9]*\) \/ 100$/\1/p' <<< "$security_output" | head -1)
+  cached_score=${cached_score:-0}
+  if [[ -d "$DASHBOARD_STATE_DIR" ]]; then
+    printf '%s %s %s %s\n' "$now" "${cached_updates:-0}" "${cached_sec:-0}" "$cached_score" > "$cache_file" 2>/dev/null || true
+    chmod 0640 "$cache_file" 2>/dev/null || true
+  fi
+  printf '%s %s %s\n' "${cached_updates:-0}" "${cached_sec:-0}" "$cached_score"
 }
 
 dashboard_snapshot() {
@@ -154,14 +187,12 @@ dashboard_snapshot() {
   [[ "$disk_used_bytes" =~ ^[0-9]+$ ]] || disk_used_bytes=0
   [[ "$disk" =~ ^[0-9]+$ ]] || disk=0
   [[ -f "$(root_path /var/run/reboot-required)" ]] && reboot=yes || reboot=no
-  read -r updates security_updates < <(dashboard_update_counts)
-  security_output=$(security_status 2>/dev/null || true)
-  security_score=$(sed -n 's/^Security Score: \([0-9][0-9]*\) \/ 100$/\1/p' <<< "$security_output" | head -1)
-  security_score=${security_score:-0}
+  read -r updates security_updates security_score < <(dashboard_cached_heavy_metrics)
+  updates=${updates:-0}; security_updates=${security_updates:-0}; security_score=${security_score:-0}
   bot_provider=$(record_get "$DASHBOARD_CONFIG_FILE" DASHBOARD_BOT_PROVIDER || printf none)
   bot_site_key=$(record_get "$DASHBOARD_CONFIG_FILE" DASHBOARD_BOT_SITE_KEY || printf '')
   bot_secret=$(record_get "$DASHBOARD_CONFIG_FILE" DASHBOARD_BOT_SECRET || printf '')
-  [[ "$bot_provider" != none && -n "$bot_secret" ]] && bot_enabled=yes || bot_enabled=no
+  [[ "$bot_provider" != none && -n "$bot_site_key" && -n "$bot_secret" ]] && bot_enabled=yes || bot_enabled=no
   [[ -n "$bot_secret" ]] && bot_secret_configured=yes || bot_secret_configured=no
 
   local record domain ssl days
@@ -174,6 +205,9 @@ dashboard_snapshot() {
   done
   shopt -u nullglob
 
+  local ufw_out firewall_state=stopped
+  ufw_out=$(ufw status 2>/dev/null || true)
+  grep -q 'Status: active' <<< "$ufw_out" && firewall_state=running
   version=$DEFAULT_PHP_VERSION
   php_state=$(dashboard_service_state "php$version-fpm")
   printf '{"status":"success","data":{'
@@ -186,7 +220,7 @@ dashboard_snapshot() {
   printf '"services":{"nginx":%s,"php_fpm":%s,"mariadb":%s,"firewall":%s},' \
     "$(dashboard_json_string "$(dashboard_service_state nginx)")" "$(dashboard_json_string "$php_state")" \
     "$(dashboard_json_string "$(dashboard_service_state mariadb)")" \
-    "$(dashboard_json_string "$(ufw status 2>/dev/null | grep -q 'Status: active' && printf running || printf stopped)")"
+    "$(dashboard_json_string "$firewall_state")"
   printf '"websites":{"total":%s,"https":%s,"ssl_expiring":%s},' "$(dashboard_json_number "$websites")" "$(dashboard_json_number "$https")" "$(dashboard_json_number "$expiring")"
   printf '"updates":{"available":%s,"security":%s,"reboot_required":%s},' "$(dashboard_json_number "$updates")" "$(dashboard_json_number "$security_updates")" "$(dashboard_json_string "$reboot")"
   printf '"security":{"score":%s},"php":{"default_version":%s},"bot_protection":{"provider":%s,"enabled":%s,"site_key":%s,"secret_configured":%s}}}\n' \
@@ -242,10 +276,18 @@ dashboard_cron_status() {
   printf '{"status":"success","data":%s}\n' "$(cron_status_json)"
 }
 
+dashboard_require_website_cron_job() {
+  local id=${1:-} record
+  cron_valid_id "$id" || die 'Invalid Cron job ID.' "$EXIT_VALIDATION"
+  record=$(cron_record_path "$id")
+  [[ -f "$record" ]] || die 'Cron job not found.' "$EXIT_VALIDATION"
+  [[ "$(record_get "$record" TYPE || true)" == website ]] || die 'System Cron jobs must be managed from the CLI.' "$EXIT_PERMISSION"
+}
+
 dashboard_cron_logs() {
   require_root
   local id=${1:-} lines=${2:-100} file line first=1
-  cron_valid_id "$id" || die 'Invalid Cron job ID.' "$EXIT_VALIDATION"
+  dashboard_require_website_cron_job "$id"
   [[ "$lines" =~ ^(50|100|500)$ ]] || die 'Invalid Cron log limit.' "$EXIT_VALIDATION"
   file=$(cron_log_path "$id")
   printf '{"status":"success","data":['
@@ -259,7 +301,7 @@ dashboard_cron_logs() {
 
 dashboard_logs() {
   require_root
-  local type=${1:-} lines=${2:-100} search=${3:-} file
+  local type=${1:-} lines=${2:-100} search=${3:-} file login_only=0
   [[ "$lines" =~ ^(50|100|500)$ ]] || die 'Dashboard log limit must be 50, 100, or 500.' "$EXIT_VALIDATION"
   [[ "$search" != *$'\n'* && "$search" != *$'\r'* && ${#search} -le 200 ]] || die 'Invalid dashboard log search.' "$EXIT_VALIDATION"
   case "$type" in
@@ -267,34 +309,51 @@ dashboard_logs() {
     nginx-error) file=$(root_path /var/log/nginx/error.log) ;;
     system) file=$(root_path /var/log/syslog) ;;
     audit) file=$AUDIT_LOG ;;
-    login) file="$DASHBOARD_STATE_DIR/audit.log"; search=$'\tLOGIN\t' ;;
+    login) file="$DASHBOARD_STATE_DIR/audit.log"; login_only=1 ;;
     *) die 'Unknown dashboard log type.' "$EXIT_INVALID_ARGUMENT" ;;
   esac
   [[ -f "$file" ]] || die 'Requested log file is unavailable.' "$EXIT_SYSTEM"
-  if [[ -n "$search" ]]; then grep -F -- "$search" "$file" | tail -n "$lines" | tac || true
-  else tail -n "$lines" -- "$file" | tac; fi
+  if ((login_only)); then
+    if [[ -n "$search" ]]; then grep -F $'\tLOGIN\t' "$file" | grep -F -- "$search" | tail -n "$lines" | tac || true
+    else grep -F $'\tLOGIN\t' "$file" | tail -n "$lines" | tac || true; fi
+  elif [[ -n "$search" ]]; then
+    grep -F -- "$search" "$file" | tail -n "$lines" | tac || true
+  else
+    tail -n "$lines" -- "$file" | tac
+  fi
 }
 
 dashboard_action() {
   require_root
   local action=${1:-}; shift || true
   case "$action" in
-    nginx-reload) (($# == 0)) || die 'nginx-reload accepts no arguments.' "$EXIT_INVALID_ARGUMENT"; nginx_reload ;;
-    nginx-restart) (($# == 0)) || die 'nginx-restart accepts no arguments.' "$EXIT_INVALID_ARGUMENT"; nginx_restart ;;
+    nginx-reload) (($# == 0)) || die 'nginx-reload accepts no arguments.' "$EXIT_INVALID_ARGUMENT"; cmd_nginx reload ;;
+    nginx-restart) (($# == 0)) || die 'nginx-restart accepts no arguments.' "$EXIT_INVALID_ARGUMENT"; cmd_nginx restart ;;
     firewall-reload) (($# == 0)) || die 'firewall-reload accepts no arguments.' "$EXIT_INVALID_ARGUMENT"; cmd_firewall reload ;;
     backup-all) (($# == 0)) || die 'backup-all accepts no arguments.' "$EXIT_INVALID_ARGUMENT"; backup_create_all ;;
     backup-restore) (($# == 1)) || die 'backup-restore requires one archive name.' "$EXIT_INVALID_ARGUMENT"; backup_restore "$1" ;;
     backup-delete) (($# == 1)) || die 'backup-delete requires one archive name.' "$EXIT_INVALID_ARGUMENT"; backup_delete "$1" ;;
     website-remove) (($# == 1)) || die 'website-remove requires one domain.' "$EXIT_INVALID_ARGUMENT"; website_remove "$1" ;;
     database-remove) (($# == 1)) || die 'database-remove requires one database name.' "$EXIT_INVALID_ARGUMENT"; database_remove "$1" ;;
-    update-check) (($# == 0)) || die 'update-check accepts no arguments.' "$EXIT_INVALID_ARGUMENT"; update_check ;;
-    bot-protection-set) [[ "$#" -eq 4 && "${3:-}" == --secret ]] || die 'bot-protection-set requires PROVIDER SITE_KEY --secret SECRET.' "$EXIT_INVALID_ARGUMENT"; dashboard_bot_protection_set "${1:-}" "${2:-}" "${4:-}" ;;
+    update-check) (($# == 0)) || die 'update-check accepts no arguments.' "$EXIT_INVALID_ARGUMENT"; rm -f -- "$DASHBOARD_STATE_DIR/.snapshot-cache"; update_check ;;
+    bot-protection-set)
+      if [[ "$#" -eq 3 && "${3:-}" == --secret-stdin ]]; then
+        local stdin_secret=''
+        IFS= read -r stdin_secret || true
+        stdin_secret=${stdin_secret%$'\r'}
+        dashboard_bot_protection_set "${1:-}" "${2:-}" "$stdin_secret"
+      elif [[ "$#" -eq 4 && "${3:-}" == --secret ]]; then
+        dashboard_bot_protection_set "${1:-}" "${2:-}" "${4:-}"
+      else
+        die 'bot-protection-set requires PROVIDER SITE_KEY <--secret SECRET|--secret-stdin>.' "$EXIT_INVALID_ARGUMENT"
+      fi
+      ;;
     cron-add-website) (($# == 5)) || die 'cron-add-website requires WEBSITE SCHEDULE SCRIPT DESCRIPTION ENABLED.' "$EXIT_INVALID_ARGUMENT"; add_cron_website_job "$1" "$2" "$3" "$4" "$5" ;;
     cron-edit-website) (($# == 6)) || die 'cron-edit-website requires ID WEBSITE SCHEDULE SCRIPT DESCRIPTION ENABLED.' "$EXIT_INVALID_ARGUMENT"; update_cron_website_job "$1" "$2" "$3" "$4" "$5" "$6" ;;
-    cron-enable) (($# == 1)) || die 'cron-enable requires one ID.' "$EXIT_INVALID_ARGUMENT"; enable_cron_job "$1" ;;
-    cron-disable) (($# == 1)) || die 'cron-disable requires one ID.' "$EXIT_INVALID_ARGUMENT"; disable_cron_job "$1" ;;
-    cron-run) (($# == 1)) || die 'cron-run requires one ID.' "$EXIT_INVALID_ARGUMENT"; run_cron_job "$1" ;;
-    cron-delete) (($# == 1)) || die 'cron-delete requires one ID.' "$EXIT_INVALID_ARGUMENT"; delete_cron_job "$1" ;;
+    cron-enable) (($# == 1)) || die 'cron-enable requires one ID.' "$EXIT_INVALID_ARGUMENT"; dashboard_require_website_cron_job "$1"; enable_cron_job "$1" ;;
+    cron-disable) (($# == 1)) || die 'cron-disable requires one ID.' "$EXIT_INVALID_ARGUMENT"; dashboard_require_website_cron_job "$1"; disable_cron_job "$1" ;;
+    cron-run) (($# == 1)) || die 'cron-run requires one ID.' "$EXIT_INVALID_ARGUMENT"; dashboard_require_website_cron_job "$1"; run_cron_job "$1" ;;
+    cron-delete) (($# == 1)) || die 'cron-delete requires one ID.' "$EXIT_INVALID_ARGUMENT"; dashboard_require_website_cron_job "$1"; delete_cron_job "$1" ;;
     *) die 'Unknown or disallowed dashboard action.' "$EXIT_INVALID_ARGUMENT" ;;
   esac
 }
@@ -326,11 +385,12 @@ server {
     root $DASHBOARD_INSTALL_ROOT/public;
     index index.php;
     autoindex off;
-    add_header X-Content-Type-Options "nosniff" always;
-    add_header X-Frame-Options "DENY" always;
-    add_header Referrer-Policy "no-referrer" always;
-    add_header Permissions-Policy "camera=(), microphone=(), geolocation=()" always;
-    add_header Content-Security-Policy "default-src 'self'; style-src 'self'; script-src 'self' https://www.google.com/recaptcha/ https://www.gstatic.com/recaptcha/ https://challenges.cloudflare.com; connect-src 'self' https://www.google.com/recaptcha/ https://challenges.cloudflare.com; frame-src 'self' https://www.google.com/recaptcha/ https://challenges.cloudflare.com; img-src 'self' data: https://www.google.com/recaptcha/ https://www.gstatic.com/recaptcha/; frame-ancestors 'none'; base-uri 'self'" always;
+    location /assets/ {
+        add_header X-Content-Type-Options "nosniff" always;
+        add_header X-Frame-Options "DENY" always;
+        add_header Referrer-Policy "no-referrer" always;
+        try_files \$uri =404;
+    }
     location / { try_files \$uri \$uri/ /index.php?\$query_string; }
     location /api/ { try_files \$uri =404; }
     location ~ ^/(app|views|config) { deny all; }
@@ -353,16 +413,18 @@ server {
     root $DASHBOARD_INSTALL_ROOT/public;
     index index.php;
     autoindex off;
+    if (\$host != \$server_name) { return 444; }
     ssl_certificate $cert_root/fullchain.pem;
     ssl_certificate_key $cert_root/privkey.pem;
     ssl_protocols TLSv1.2 TLSv1.3;
     ssl_session_tickets off;
-    add_header Strict-Transport-Security "max-age=31536000" always;
-    add_header X-Content-Type-Options "nosniff" always;
-    add_header X-Frame-Options "DENY" always;
-    add_header Referrer-Policy "no-referrer" always;
-    add_header Permissions-Policy "camera=(), microphone=(), geolocation=()" always;
-    add_header Content-Security-Policy "default-src 'self'; style-src 'self'; script-src 'self' https://www.google.com/recaptcha/ https://www.gstatic.com/recaptcha/ https://challenges.cloudflare.com; connect-src 'self' https://www.google.com/recaptcha/ https://challenges.cloudflare.com; frame-src 'self' https://www.google.com/recaptcha/ https://challenges.cloudflare.com; img-src 'self' data: https://www.google.com/recaptcha/ https://www.gstatic.com/recaptcha/; frame-ancestors 'none'; base-uri 'self'" always;
+    location /assets/ {
+        add_header Strict-Transport-Security "max-age=31536000" always;
+        add_header X-Content-Type-Options "nosniff" always;
+        add_header X-Frame-Options "DENY" always;
+        add_header Referrer-Policy "no-referrer" always;
+        try_files \$uri =404;
+    }
     location / { try_files \$uri \$uri/ /index.php?\$query_string; }
     location /api/ { try_files \$uri =404; }
     location ~ ^/(app|views|config) { deny all; }
@@ -410,11 +472,17 @@ dashboard_install() {
     password_hash=$(printf '%s' "$password" | php -r '$p=stream_get_contents(STDIN); echo password_hash($p, PASSWORD_DEFAULT);')
     unset password readback
   fi
-  [[ "$password_hash" =~ ^\$2[ayb]?\$|^\$argon2 ]] || die 'Password hash must be produced by password_hash().' "$EXIT_VALIDATION"
+  [[ "$password_hash" != *$'\n'* && "$password_hash" != *$'\r'* && "$password_hash" =~ ^(\$2[ayb]?\$|\$argon2)[A-Za-z0-9./\$+=,_-]+$ ]] || die 'Password hash must be produced by password_hash().' "$EXIT_VALIDATION"
   mkdir -p -- "$DASHBOARD_STATE_DIR"
   touch "$DASHBOARD_STATE_DIR/audit.log"
   if [[ "$SERVERCTL_TEST_MODE" != 1 ]]; then chown www-data:www-data "$DASHBOARD_STATE_DIR"; chmod 0750 "$DASHBOARD_STATE_DIR"; fi
   if [[ "$SERVERCTL_TEST_MODE" != 1 ]]; then chown www-data:www-data "$DASHBOARD_STATE_DIR/audit.log"; chmod 0640 "$DASHBOARD_STATE_DIR/audit.log"; fi
+  local had_config=0 had_nginx=0
+  [[ -e "$DASHBOARD_CONFIG_FILE" ]] && had_config=1
+  [[ -e "$DASHBOARD_NGINX_AVAILABLE" ]] && had_nginx=1
+  ROLLBACK_FILES=()
+  backup_config_file "$DASHBOARD_CONFIG_FILE"
+  backup_config_file "$DASHBOARD_NGINX_AVAILABLE"
   atomic_write "$DASHBOARD_CONFIG_FILE" 0640 root www-data <<EOF
 DASHBOARD_DOMAIN=$domain
 DASHBOARD_PATH=/
@@ -432,7 +500,14 @@ DASHBOARD_PORT=$dashboard_port
 EOF
   dashboard_render_nginx "$domain" "/run/php/php${DEFAULT_PHP_VERSION}-fpm.sock" "$cert_root" "$local_mode" "$dashboard_port"
   ln -sfn "$DASHBOARD_NGINX_AVAILABLE" "$DASHBOARD_NGINX_ENABLED"
-  validate_nginx || { rm -f -- "$DASHBOARD_NGINX_ENABLED"; die 'Nginx rejected the dashboard configuration.' "$EXIT_VALIDATION"; }
+  if ! validate_nginx; then
+    rm -f -- "$DASHBOARD_NGINX_ENABLED"
+    rollback_configs
+    ((had_config)) || rm -f -- "$DASHBOARD_CONFIG_FILE"
+    ((had_nginx)) || rm -f -- "$DASHBOARD_NGINX_AVAILABLE"
+    die 'Nginx rejected the dashboard configuration.' "$EXIT_VALIDATION"
+  fi
+  commit_configs
   run_cmd systemctl reload nginx
   audit_event 'dashboard install' SUCCESS "domain=$domain"
   if [[ "$local_mode" == yes ]]; then
@@ -440,7 +515,9 @@ EOF
   else
     ok "Dashboard enabled: https://$domain:$dashboard_port/"
   fi
-  if ufw status 2>/dev/null | grep -q 'Status: active'; then
+  local ufw_out
+  ufw_out=$(ufw status 2>/dev/null || true)
+  if grep -q 'Status: active' <<< "$ufw_out"; then
     warn "Dashboard listens on TCP $dashboard_port. Allow it as needed with: serverctl firewall add $dashboard_port tcp SOURCE_CIDR"
   fi
 }
@@ -450,12 +527,12 @@ dashboard_uninstall() {
   (($# == 0)) || die 'dashboard uninstall accepts no arguments.' "$EXIT_INVALID_ARGUMENT"
   [[ -f "$DASHBOARD_CONFIG_FILE" ]] || die 'Dashboard is not configured.' "$EXIT_VALIDATION"
   local domain; domain=$(record_get "$DASHBOARD_CONFIG_FILE" DASHBOARD_DOMAIN || sed -n 's/^DASHBOARD_DOMAIN=//p' "$DASHBOARD_CONFIG_FILE")
-  confirm "Remove the Dashboard and its Nginx site?" "$domain" || die 'Cancelled.' "$EXIT_GENERAL"
+  confirm "Disable and remove Dashboard configuration and Nginx site?" "$domain" || die 'Cancelled.' "$EXIT_GENERAL"
   rm -f -- "$DASHBOARD_NGINX_ENABLED" "$DASHBOARD_NGINX_AVAILABLE" "$DASHBOARD_CONFIG_FILE"
-  rm -rf -- "$DASHBOARD_INSTALL_ROOT" "$DASHBOARD_STATE_DIR"
+  rm -rf -- "$DASHBOARD_STATE_DIR"
   run_cmd systemctl reload nginx || true
   audit_event 'dashboard uninstall' SUCCESS "domain=$domain"
-  ok 'Dashboard removed. Existing websites and server services were not changed.'
+  ok 'Dashboard disabled and its configuration/state removed. Source files remain available for re-enabling.'
 }
 
 cmd_dashboard() {

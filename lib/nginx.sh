@@ -1,10 +1,9 @@
 #!/usr/bin/env bash
 
-NGINX_BACKUP_DIR="$BACKUP_DIR/nginx"
+nginx_backup_dir() { printf '%s/nginx' "$BACKUP_DIR"; }
 NGINX_GLOBAL_STATE="$(root_path /etc/serverctl/nginx-global.conf)"
 
 cmd_nginx() {
-  NGINX_BACKUP_DIR="$BACKUP_DIR/nginx"
   local sub=${1:-status}; shift || true
   case "$sub" in
     status) (($# == 0)) || die "nginx status accepts no arguments." "$EXIT_INVALID_ARGUMENT"; nginx_status ;;
@@ -37,10 +36,12 @@ nginx_status() {
   connections=$(ss -Htn state established '( sport = :80 or sport = :443 )' 2>/dev/null | wc -l)
   active_since=$(systemctl show nginx -p ActiveEnterTimestamp --value 2>/dev/null || printf unknown)
   if nginx -t >/dev/null 2>&1; then config_status=VALID; else config_status=INVALID; fi
-  ss -Hln sport = :80 2>/dev/null | grep -q . && http=LISTENING
-  ss -Hln sport = :443 2>/dev/null | grep -q . && https=LISTENING
-  nginx -T 2>/dev/null | grep -Eq 'listen[^;]*443[^;]*http2|http2[[:space:]]+on' && http2=enabled
-  nginx -T 2>/dev/null | grep -Eq 'listen[^;]*443[^;]*quic|http3[[:space:]]+on' && http3=enabled
+  local ss_out nginx_dump
+  ss_out=$(ss -Hln sport = :80 2>/dev/null || true); [[ -n "$ss_out" ]] && http=LISTENING
+  ss_out=$(ss -Hln sport = :443 2>/dev/null || true); [[ -n "$ss_out" ]] && https=LISTENING
+  nginx_dump=$(nginx -T 2>/dev/null || true)
+  grep -Eq 'listen[^;]*443[^;]*http2|http2[[:space:]]+on' <<< "$nginx_dump" && http2=enabled
+  grep -Eq 'listen[^;]*443[^;]*quic|http3[[:space:]]+on' <<< "$nginx_dump" && http3=enabled
   printf 'NGINX STATUS\n============\nService Status      : %s\nVersion             : %s\nPID                 : %s\nWorker Processes    : %s\nActive Connections  : %s\nActive Since        : %s\nConfiguration       : %s\nHTTP                : %s\nHTTPS               : %s\nHTTP/2              : %s\nHTTP/3              : %s\n' \
     "$state" "$version" "$pid" "$workers" "$connections" "$active_since" "$config_status" "$http" "$https" "$http2" "$http3"
   [[ "$state" == active && "$config_status" == VALID ]]
@@ -54,11 +55,12 @@ nginx_backup_stamp() { date '+%Y-%m-%d_%H%M%S_%N'; }
 
 nginx_backup_config() {
   require_root
-  local source destination temporary
+  local source destination temporary backup_dir
+  backup_dir=$(nginx_backup_dir)
   source=$(root_path /etc/nginx); [[ -d "$source" ]] || die "Nginx configuration directory is missing." "$EXIT_SYSTEM"
-  mkdir -p -- "$NGINX_BACKUP_DIR"; destination="$NGINX_BACKUP_DIR/$(nginx_backup_stamp)"; temporary=$(mktemp -d "$NGINX_BACKUP_DIR/.backup.XXXXXX")
+  mkdir -p -- "$backup_dir"; destination="$backup_dir/$(nginx_backup_stamp)"; temporary=$(mktemp -d "$backup_dir/.backup.XXXXXX")
   cp -a -- "$source" "$temporary/nginx"
-  (cd "$temporary" && find nginx -type l -printf '%p -> %l\n' | sort > SYMLINKS && find nginx -type f -print0 | sort -z | xargs -0 sha256sum > SHA256SUMS && sha256sum SYMLINKS >> SHA256SUMS)
+  (cd "$temporary" && find nginx -type l -printf '%p -> %l\n' | sort > SYMLINKS && find nginx -type f -print0 | sort -z | xargs -0 -r sha256sum > SHA256SUMS && sha256sum SYMLINKS >> SHA256SUMS)
   atomic_write "$temporary/metadata" 0600 root root <<EOF
 DATE=$(timestamp)
 USER=${SUDO_USER:-${USER:-unknown}}
@@ -66,16 +68,17 @@ SOURCE_IP=$(client_ip)
 NGINX_VERSION=$(nginx -v 2>&1 | sed 's#nginx version: nginx/##')
 EOF
   mv -- "$temporary" "$destination"; chmod -R go-rwx "$destination"; LAST_NGINX_BACKUP=$destination
-  find "$NGINX_BACKUP_DIR" -mindepth 1 -maxdepth 1 -type d -name '20??-??-??_*' -mtime "+$BACKUP_RETENTION" -print -exec rm -rf -- {} +
+  find "$backup_dir" -mindepth 1 -maxdepth 1 -type d -name '20??-??-??_*' -mtime "+$BACKUP_RETENTION" -print -exec rm -rf -- {} +
   audit_event 'nginx backup configuration' SUCCESS "backup=$(basename "$destination")"
   ok "Nginx configuration backup created: $destination"
 }
 
 nginx_backup_list() {
   printf '%-36s %-22s %s\n' BACKUP CREATED SIZE
-  local directory
+  local directory backup_dir
+  backup_dir=$(nginx_backup_dir)
   shopt -s nullglob
-  for directory in "$NGINX_BACKUP_DIR"/20*; do
+  for directory in "$backup_dir"/20*; do
     [[ -d "$directory/nginx" ]] || continue
     printf '%-36s %-22s %s\n' "$(basename "$directory")" "$(date -r "$directory" '+%Y-%m-%d %H:%M:%S')" "$(du -sh "$directory" | awk '{print $1}')"
   done
@@ -89,7 +92,7 @@ nginx_restore_config() {
   local name=${1:-} selected current current_name nginx_dir
   (($# == 1)) || die "Usage: serverctl nginx restore BACKUP_NAME" "$EXIT_INVALID_ARGUMENT"
   validate_nginx_backup_name "$name" || die "Invalid Nginx backup name." "$EXIT_VALIDATION"
-  selected="$NGINX_BACKUP_DIR/$name"; [[ -d "$selected/nginx" && -f "$selected/SHA256SUMS" ]] || die "Nginx backup not found or incomplete." "$EXIT_VALIDATION"
+  selected="$(nginx_backup_dir)/$name"; [[ -d "$selected/nginx" && -f "$selected/SHA256SUMS" ]] || die "Nginx backup not found or incomplete." "$EXIT_VALIDATION"
   (cd "$selected" && sha256sum -c SHA256SUMS >/dev/null && find nginx -type l -printf '%p -> %l\n' | sort | cmp -s - SYMLINKS) || die "Nginx backup checksum or symlink verification failed." "$EXIT_VALIDATION"
   nginx_validate_backup_symlinks "$selected/SYMLINKS"
   confirm "Restore Nginx configuration backup $name?" "$name" || die 'Cancelled.' "$EXIT_GENERAL"
@@ -144,10 +147,12 @@ nginx_stop() {
 nginx_start() { require_root; nginx_test; run_cmd systemctl start nginx; nginx_post_service_check; ok 'Nginx started successfully.'; }
 
 nginx_post_service_check() {
+  local ss_out ssl_sites
   service_is_active nginx || die 'Nginx service is not active.' "$EXIT_SYSTEM"
   nginx -t >/dev/null 2>&1 || die 'Nginx configuration failed after service action.' "$EXIT_VALIDATION"
-  ss -Hln sport = :80 2>/dev/null | grep -q . || warn 'Port 80 is not listening.'
-  if find "$STATE_DIR/websites" -type f -name '*.conf' -exec grep -l '^SSL=yes$' {} + 2>/dev/null | grep -q .; then ss -Hln sport = :443 2>/dev/null | grep -q . || warn 'Port 443 is not listening.'; fi
+  ss_out=$(ss -Hln sport = :80 2>/dev/null || true); [[ -n "$ss_out" ]] || warn 'Port 80 is not listening.'
+  ssl_sites=$(find "$STATE_DIR/websites" -type f -name '*.conf' -exec grep -l '^SSL=yes$' {} + 2>/dev/null || true)
+  if [[ -n "$ssl_sites" ]]; then ss_out=$(ss -Hln sport = :443 2>/dev/null || true); [[ -n "$ss_out" ]] || warn 'Port 443 is not listening.'; fi
 }
 
 nginx_view_config() {
@@ -225,10 +230,12 @@ nginx_global() {
 }
 
 nginx_global_show() {
+  local nginx_dump
+  nginx_dump=$(nginx -T 2>/dev/null || true)
   printf 'NGINX GLOBAL SETTINGS\n=====================\n'
-  nginx -T 2>/dev/null | grep -E '^[[:space:]]*(worker_processes|worker_connections|keepalive_timeout|client_max_body_size|gzip|client_body_timeout|client_header_timeout|send_timeout|server_tokens)[[:space:]]' | sed 's/^[[:space:]]*//'
-  printf 'HTTP/2: '; nginx -T 2>/dev/null | grep -Eq 'listen[^;]*http2|http2 on' && printf 'enabled\n' || printf 'disabled\n'
-  printf 'HTTP/3: '; nginx -T 2>/dev/null | grep -Eq 'listen[^;]*quic|http3 on' && printf 'enabled\n' || printf 'disabled\n'
+  grep -E '^[[:space:]]*(worker_processes|worker_connections|keepalive_timeout|client_max_body_size|gzip|client_body_timeout|client_header_timeout|send_timeout|server_tokens)[[:space:]]' <<< "$nginx_dump" | sed 's/^[[:space:]]*//' || true
+  printf 'HTTP/2: '; grep -Eq 'listen[^;]*http2|http2 on' <<< "$nginx_dump" && printf 'enabled\n' || printf 'disabled\n'
+  printf 'HTTP/3: '; grep -Eq 'listen[^;]*quic|http3 on' <<< "$nginx_dump" && printf 'enabled\n' || printf 'disabled\n'
 }
 
 nginx_global_set() {
@@ -281,18 +288,21 @@ nginx_apply_candidate() {
   nginx -t -p "$stage/nginx/" -c "$stage/nginx/nginx.conf" || { rm -rf -- "$stage"; die 'Candidate Nginx configuration is invalid; nothing was applied.' "$EXIT_VALIDATION"; }
   diff_output=$(diff -u -- "$destination" "$candidate" 2>/dev/null || true); printf '%s\n' "${diff_output:-[new configuration file]}"
   confirm 'Apply this validated Nginx configuration change?' || { rm -rf -- "$stage"; die 'Cancelled.' "$EXIT_GENERAL"; }
+  ROLLBACK_FILES=()
   backup_config_file "$destination"; atomic_write "$destination" 0644 root root < "$candidate"
   if ! nginx -t || ! run_cmd systemctl reload nginx; then rollback_configs; nginx -t && run_cmd systemctl reload nginx || true; rm -rf -- "$stage"; die 'Apply failed; previous Nginx configuration restored.' "$EXIT_SYSTEM"; fi
   commit_configs; rm -rf -- "$stage"; nginx_post_service_check; audit_event "$action" SUCCESS; ok 'Nginx change applied and health check passed.'
 }
 
 nginx_website() {
-  local action=${1:-list}; shift || true domain key value file
+  local action=${1:-list} domain key value file
+  shift || true
   case "$action" in
     list) (($# == 0)) || die 'nginx website list accepts no arguments.' "$EXIT_INVALID_ARGUMENT"; website_list ;;
-    view) domain=${1:-}; (($# == 1)) && validate_site_name "$domain" || die 'Usage: serverctl nginx website view DOMAIN|IP|localhost' "$EXIT_INVALID_ARGUMENT"; website_exists "$domain" || die 'Website not found.' "$EXIT_VALIDATION"; sed -n '1,500p' "$(nginx_available_dir)/$domain.conf" ;;
+    view) domain=${1:-}; domain=${domain,,}; (($# == 1)) && validate_site_name "$domain" || die 'Usage: serverctl nginx website view DOMAIN|IP|localhost' "$EXIT_INVALID_ARGUMENT"; website_exists "$domain" || die 'Website not found.' "$EXIT_VALIDATION"; sed -n '1,500p' "$(nginx_available_dir)/$domain.conf" ;;
     set)
       domain=${1:-}; key=${2:-}; value=${3:-}; (($# == 3)) || die 'Usage: serverctl nginx website set DOMAIN <upload-limit|rate-limit|static-cache> VALUE' "$EXIT_INVALID_ARGUMENT"
+      domain=${domain,,}
       validate_site_name "$domain" || die 'Invalid domain or IP address.' "$EXIT_VALIDATION"; website_exists "$domain" || die 'Website not found.' "$EXIT_VALIDATION"
       nginx_website_setting "$domain" "$key" "$value" ;;
     access) nginx_website_access "$@" ;;
@@ -303,6 +313,7 @@ nginx_website() {
 nginx_website_access() {
   require_root
   local domain=${1:-} action=${2:-list} cidr=${3:-} file candidate current_mode=open
+  domain=${domain,,}
   validate_site_name "$domain" || die 'Invalid domain or IP address.' "$EXIT_VALIDATION"; website_exists "$domain" || die 'Website not found.' "$EXIT_VALIDATION"
   file=$(nginx_access_path "$domain")
   if [[ ! -f "$file" ]]; then atomic_write "$file" 0644 root root <<'EOF'
@@ -330,16 +341,18 @@ EOF
 }
 
 nginx_website_setting() {
-  local domain=$1 key=$2 value=$3 file candidate record php ssl csp upload_limit rate_burst static_cache record_key
-  file="$(nginx_available_dir)/$domain.conf"; candidate=$(mktemp); record=$(website_record_path "$domain")
+  require_root
+  local domain=${1,,} key=$2 value=$3 file candidate record php ssl csp upload_limit rate_burst static_cache record_key
+  file="$(nginx_available_dir)/$domain.conf"; record=$(website_record_path "$domain")
   php=$(record_get "$record" PHP_VERSION); ssl=$(record_get "$record" SSL); csp=$(record_get "$record" CSP || true)
   upload_limit=$(record_get "$record" UPLOAD_LIMIT || printf 32m); rate_burst=$(record_get "$record" RATE_BURST || printf 40); static_cache=$(record_get "$record" STATIC_CACHE || printf off)
   case "$key" in
     upload-limit) [[ "$value" =~ ^[1-9][0-9]{0,3}[kKmMgG]$ ]] || die 'Upload limit must look like 32m.' "$EXIT_VALIDATION"; upload_limit=$value; record_key=UPLOAD_LIMIT ;;
     rate-limit) [[ "$value" =~ ^([1-9]|[1-9][0-9]|100)$ ]] || die 'Rate burst must be 1-100.' "$EXIT_VALIDATION"; rate_burst=$value; record_key=RATE_BURST ;;
     static-cache) [[ "$value" == on || "$value" == off ]] || die 'static-cache must be on or off.' "$EXIT_VALIDATION"; static_cache=$value; record_key=STATIC_CACHE ;;
-    *) rm -f -- "$candidate"; die 'Allowed website settings: upload-limit, rate-limit, static-cache.' "$EXIT_VALIDATION" ;;
+    *) die 'Allowed website settings: upload-limit, rate-limit, static-cache.' "$EXIT_VALIDATION" ;;
   esac
+  candidate=$(mktemp)
   render_nginx_site "$domain" "$php" "$ssl" "$csp" "$upload_limit" "$rate_burst" "$static_cache" "$candidate"
   nginx_apply_candidate "$candidate" "$file" "nginx website $domain set $key=$value"
   update_record_value "$record" "$record_key" "$value"; rm -f -- "$candidate"
@@ -371,7 +384,7 @@ nginx_log() {
   done
   [[ "$lines" =~ ^(50|100|500)$ ]] || die 'Log lines must be 50, 100, or 500.' "$EXIT_VALIDATION"
   [[ ${#search} -le 200 && "$search" != *$'\n'* && "$search" != *$'\r'* ]] || die 'Invalid log search text.' "$EXIT_VALIDATION"
-  if [[ -n "$domain" && "$domain" != global ]]; then validate_site_name "$domain" || die 'Invalid domain or IP address.' "$EXIT_VALIDATION"; website_exists "$domain" || die 'Website not found.' "$EXIT_VALIDATION"; file="$WEB_ROOT/$domain/logs/$type.log"
+  if [[ -n "$domain" && "$domain" != global ]]; then domain=${domain,,}; validate_site_name "$domain" || die 'Invalid domain or IP address.' "$EXIT_VALIDATION"; website_exists "$domain" || die 'Website not found.' "$EXIT_VALIDATION"; file="$WEB_ROOT/$domain/logs/$type.log"
   elif [[ "$type" == access ]]; then file=/var/log/nginx/access.log; else file=/var/log/nginx/error.log; fi
   [[ -f "$file" ]] || die "Log file not found: $file" "$EXIT_SYSTEM"
   if [[ -n "$search" ]]; then grep -F -- "$search" "$file" | tail -n "$lines" || true

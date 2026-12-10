@@ -200,6 +200,7 @@ secure_mariadb() {
   install -d -m 0755 /etc/mysql/mariadb.conf.d
   install -m 0644 /dev/null /etc/mysql/mariadb.conf.d/99-serverctl-security.cnf
   printf '[mysqld]\nbind-address = 127.0.0.1\nskip-name-resolve\nlocal-infile = 0\n' > /etc/mysql/mariadb.conf.d/99-serverctl-security.cnf
+  systemctl enable --now mariadb
   mariadb --protocol=socket <<'SQL'
 DELETE FROM mysql.global_priv WHERE User='';
 DROP DATABASE IF EXISTS test;
@@ -229,7 +230,8 @@ configure_ssh_safely() {
   if [[ -n "$admin" ]]; then admin_home=$(getent passwd "$admin" 2>/dev/null | cut -d: -f6 || true); fi
   if [[ -n "$admin" && "$admin" != root && -n "$admin_home" && -s "$admin_home/.ssh/authorized_keys" ]]; then
     install -d -m 0755 /etc/ssh/sshd_config.d
-    printf 'PermitRootLogin no\nPubkeyAuthentication yes\n' > /etc/ssh/sshd_config.d/60-serverctl.conf
+    printf 'PermitRootLogin no\nPubkeyAuthentication yes\n' > /etc/ssh/sshd_config.d/20-serverctl.conf
+    rm -f /etc/ssh/sshd_config.d/60-serverctl.conf
     sshd -t && systemctl reload ssh
     ok 'Root SSH login disabled; password login unchanged to prevent lockout.'
   else

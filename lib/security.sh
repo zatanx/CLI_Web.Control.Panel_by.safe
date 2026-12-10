@@ -3,16 +3,16 @@
 cmd_security() {
   local sub=${1:-status}; shift || true
   case "$sub" in
-    status) security_status ;;
-    scan) security_scan ;;
-    ports) security_ports ;;
-    permissions) security_permissions ;;
-    php-scan) security_php_scan ;;
+    status) require_root; security_status ;;
+    scan) require_root; security_scan ;;
+    ports) require_root; security_ports ;;
+    permissions) require_root; security_permissions ;;
+    php-scan) require_root; security_php_scan ;;
     suid) security_suid ;;
     services) security_services ;;
     updates) security_updates ;;
     audit) security_audit ;;
-    ssh) security_ssh ;;
+    ssh) security_ssh "$@" ;;
     *) die "Usage: serverctl security <status|scan|ports|permissions|php-scan|suid|services|updates|audit|ssh>" "$EXIT_INVALID_ARGUMENT" ;;
   esac
 }
@@ -23,18 +23,41 @@ security_check() {
   else printf '%-24s %s\n' "$label" "$(color '1;31' '[ CRITICAL ]')"; SECURITY_CRITICAL=$((SECURITY_CRITICAL + 1)); fi
 }
 
-check_firewall() { ufw status | grep -q 'Status: active'; }
+check_firewall() {
+  local ufw_out
+  ufw_out=$(ufw status 2>/dev/null || true)
+  grep -q 'Status: active' <<< "$ufw_out"
+}
 check_apparmor() { aa-status --enabled; }
-check_ssh_root() { sshd -T | grep -qi '^permitrootlogin no$'; }
-check_ssh_keys() { sshd -T | grep -qi '^pubkeyauthentication yes$'; }
-check_php_hardening() { grep -Rqs '^display_errors[[:space:]]*=[[:space:]]*Off' "$(root_path /etc/php)"/*/fpm/conf.d/99-serverctl-security.ini; }
+check_ssh_root() {
+  local sshd_out
+  sshd_out=$(sshd -T 2>/dev/null || true)
+  grep -qi '^permitrootlogin no$' <<< "$sshd_out"
+}
+check_ssh_keys() {
+  local sshd_out
+  sshd_out=$(sshd -T 2>/dev/null || true)
+  grep -qi '^pubkeyauthentication yes$' <<< "$sshd_out"
+}
+check_php_hardening() {
+  local dir found=0
+  shopt -s nullglob
+  for dir in "$(root_path /etc/php)"/*/fpm; do
+    [[ -d "$dir" ]] || continue
+    found=1
+    grep -qs '^display_errors[[:space:]]*=[[:space:]]*Off' "$dir/conf.d/99-serverctl-security.ini" || { shopt -u nullglob; return 1; }
+  done
+  shopt -u nullglob
+  ((found))
+}
 check_mariadb_local() {
   local endpoint found=0
   while IFS= read -r endpoint; do
     found=1
     [[ "$endpoint" == 127.0.0.1:3306 || "$endpoint" == '[::1]:3306' ]] || return 1
   done < <(ss -H -lnt 2>/dev/null | awk '$4 ~ /:3306$/ {print $4}')
-  ((found))
+  if ((found)); then return 0; fi
+  service_is_active mariadb
 }
 check_ssl() {
   local file found=0 domain
@@ -46,7 +69,11 @@ check_ssl() {
   shopt -u nullglob
   ((found == 0)) || return 0
 }
-check_updates() { [[ ! -s /var/lib/update-notifier/updates-available ]]; }
+check_updates() {
+  local sim
+  sim=$(LC_ALL=C apt-get -s upgrade 2>/dev/null || true)
+  ! grep -q '^Inst ' <<< "$sim"
+}
 check_permissions() { [[ -z "$(find "$WEB_ROOT" -xdev -perm -0002 -print -quit 2>/dev/null)" ]]; }
 
 security_status() {
@@ -70,25 +97,33 @@ security_scan() {
   security_status || true
   printf '\nOPEN PORTS\n'; security_ports
   printf '\nFILE PERMISSIONS\n'; security_permissions
-  printf '\nSUSPICIOUS PHP\n'; security_php_scan
+  printf '\nSUSPICIOUS PHP\n'; security_php_scan || true
   printf '\nSUID FILES\n'; security_suid
   printf '\nPACKAGE UPDATES\n'; security_updates
   printf '\nENABLED SERVICES\n'; security_services
   printf '\nSSL EXPIRY\n'; ssl_status
-  has_command lynis && { printf '\nLYNIS\n'; lynis audit system --quick; } || warn 'Lynis is not installed (optional).'
+  if has_command lynis; then
+    printf '\nLYNIS\n'
+    lynis audit system --quick || true
+  else
+    warn 'Lynis is not installed (optional).'
+  fi
 }
 
 security_ports() {
-  local allowed=" $SSH_PORT 80 443 " line port dashboard_port
+  local allowed=" $SSH_PORT 80 443 " line proto addr port proc dashboard_port
   if [[ -f "$(root_path /etc/serverctl/dashboard.conf)" ]]; then
     dashboard_port=$(record_get "$(root_path /etc/serverctl/dashboard.conf)" DASHBOARD_PORT || printf 8088)
     [[ "$dashboard_port" =~ ^[0-9]+$ ]] && allowed+=" $dashboard_port "
   fi
-  printf '%-8s %-8s %-24s %s\n' PORT PROTO ADDRESS PROCESS
+  printf '%-6s %-26s %-8s %s\n' PROTO ADDRESS PORT PROCESS
   while IFS= read -r line; do
-    port=$(awk '{address=$5; sub(/^.*:/,"",address); print address}' <<< "$line")
-    printf '%s\n' "$line"
-    [[ "$port" =~ ^[0-9]+$ && "$allowed" == *" $port "* ]] || warn "Unexpected listening endpoint: $line"
+    read -r proto addr port proc < <(awk '{proto=$1; addr=$5; port=addr; sub(/^.*:/,"",port); proc=""; for(i=7;i<=NF;i++) proc=proc (i>7?" ":"") $i; print proto, addr, port, proc}' <<< "$line")
+    printf '%-6s %-26s %-8s %s\n' "$proto" "$addr" "$port" "${proc:--}"
+    if [[ "$addr" == 127.* || "$addr" == '[::1]:'* ]]; then
+      continue
+    fi
+    [[ "$port" =~ ^[0-9]+$ && "$allowed" == *" $port "* ]] || warn "Unexpected listening endpoint: $addr ($proc)"
   done < <(ss -H -lntup 2>/dev/null)
 }
 
@@ -107,19 +142,24 @@ security_permissions() {
 }
 
 security_suid() {
-  local path found=0
+  local path found=0 alt_path
   while IFS= read -r -d '' path; do
     found=1
-    if dpkg-query -S "$path" >/dev/null 2>&1; then printf 'PACKAGED %s\n' "$path"; else warn "Unowned SUID file: $path"; fi
+    alt_path=${path#/usr}
+    if dpkg-query -S "$path" >/dev/null 2>&1 || { [[ "$path" == /usr/* ]] && dpkg-query -S "$alt_path" >/dev/null 2>&1; }; then
+      printf 'PACKAGED %s\n' "$path"
+    else
+      warn "Unowned SUID file: $path"
+    fi
   done < <(find /usr /bin /sbin -xdev -type f -perm -4000 -print0 2>/dev/null)
   ((found)) || ok 'No SUID files found.'
 }
 
 security_updates() {
   local updates
-  updates=$(apt-get -s upgrade 2>/dev/null | awk '/^Inst / {print $2}' || true)
+  updates=$(LC_ALL=C apt-get -s upgrade 2>/dev/null | awk '/^Inst / {print $2}' || true)
   if [[ -n "$updates" ]]; then printf '%s\n' "$updates"; warn 'Package updates are available.'; else ok 'No pending package upgrades found.'; fi
-  [[ -f /var/run/reboot-required ]] && warn 'Reboot required.' || true
+  [[ -f "$(root_path /var/run/reboot-required)" ]] && warn 'Reboot required.' || true
 }
 
 security_services() {
@@ -144,23 +184,36 @@ security_audit() { if has_command lynis; then require_root; lynis audit system -
 security_ssh() {
   local action=${1:-status}; shift || true
   if [[ "$action" == harden ]]; then security_ssh_harden "$@"; return; fi
-  [[ "$action" == status ]] || die "Usage: serverctl security ssh [status|harden [--disable-password]]" "$EXIT_INVALID_ARGUMENT"
+  [[ "$action" == status && $# -eq 0 ]] || die "Usage: serverctl security ssh [status|harden [--disable-password]]" "$EXIT_INVALID_ARGUMENT"
+  require_root
   printf 'Effective SSH settings\n'
-  sshd -T 2>/dev/null | grep -E '^(port|permitrootlogin|passwordauthentication|pubkeyauthentication|allowusers) ' || die 'Unable to read sshd configuration.' "$EXIT_SYSTEM"
+  local sshd_out
+  sshd_out=$(sshd -T 2>/dev/null || true)
+  grep -E '^(port|permitrootlogin|passwordauthentication|pubkeyauthentication|allowusers) ' <<< "$sshd_out" || die 'Unable to read sshd configuration.' "$EXIT_SYSTEM"
   printf '\nUse `serverctl security ssh harden` after verifying a second key-based session.\n'
 }
 
 security_ssh_harden() {
   require_root
-  local admin=${SUDO_USER:-} admin_home="" target disable_password=no
+  local admin=${SUDO_USER:-} admin_home="" target legacy_target had_target=0 disable_password=no arg
+  for arg in "$@"; do
+    case "$arg" in
+      --disable-password) disable_password=yes ;;
+      *) die "Unknown security ssh harden argument: $arg" "$EXIT_INVALID_ARGUMENT" ;;
+    esac
+  done
   [[ -n "$admin" && "$admin" != root ]] || die "Run serverctl through sudo from the non-root SSH admin account." "$EXIT_PERMISSION"
   [[ -n "${SSH_CONNECTION:-}" ]] || die "SSH hardening is allowed only from an active SSH session." "$EXIT_PERMISSION"
   admin_home=$(getent passwd "$admin" 2>/dev/null | cut -d: -f6 || true)
   [[ -n "$admin_home" && -s "$admin_home/.ssh/authorized_keys" ]] || die "No authorized_keys file was found for $admin." "$EXIT_VALIDATION"
-  has_flag --disable-password "$@" && disable_password=yes
   warn "Keep this SSH session open and test a second key-based login immediately after applying."
   confirm "Harden SSH for admin $admin?" "$admin" || die "Cancelled." "$EXIT_GENERAL"
-  target="$(root_path /etc/ssh/sshd_config.d/60-serverctl.conf)"; ROLLBACK_FILES=(); backup_config_file "$target"
+  target="$(root_path /etc/ssh/sshd_config.d/20-serverctl.conf)"
+  legacy_target="$(root_path /etc/ssh/sshd_config.d/60-serverctl.conf)"
+  [[ -e "$target" || -L "$target" ]] && had_target=1
+  ROLLBACK_FILES=()
+  backup_config_file "$target"
+  backup_config_file "$legacy_target"
   if [[ "$disable_password" == yes ]]; then
     atomic_write "$target" 0644 root root <<'EOF'
 PermitRootLogin no
@@ -174,7 +227,15 @@ PermitRootLogin no
 PubkeyAuthentication yes
 EOF
   fi
-  if [[ "$SERVERCTL_TEST_MODE" != 1 ]] && ! sshd -t; then rollback_configs; die "sshd rejected the configuration; restored previous settings." "$EXIT_VALIDATION"; fi
-  if ! run_cmd systemctl reload ssh; then rollback_configs; run_cmd systemctl reload ssh || true; die "SSH reload failed; restored previous settings." "$EXIT_SYSTEM"; fi
+  rm -f -- "$legacy_target"
+  if [[ "$SERVERCTL_TEST_MODE" != 1 ]] && ! sshd -t; then
+    rollback_configs; ((had_target)) || rm -f -- "$target"
+    die "sshd rejected the configuration; restored previous settings." "$EXIT_VALIDATION"
+  fi
+  if ! run_cmd systemctl reload ssh; then
+    rollback_configs; ((had_target)) || rm -f -- "$target"
+    run_cmd systemctl reload ssh || true
+    die "SSH reload failed; restored previous settings." "$EXIT_SYSTEM"
+  fi
   commit_configs; ok "SSH hardened. Test a second key-based session before closing this one."
 }

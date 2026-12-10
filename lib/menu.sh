@@ -125,7 +125,7 @@ menu_nginx_view() {
 
 menu_nginx_global() {
   local choice key value
-  printf '\n========================================\n        NGINX GLOBAL SETTINGS\n========================================\n\n  1. Worker Processes (view)\n  2. Worker Connections (view)\n  3. Keepalive Timeout\n  4. Client Max Body Size\n  5. Gzip\n  6. Brotli (view)\n  7. HTTP/2 (view)\n  8. HTTP/3 (view)\n  9. Access Log (view)\n 10. Error Log (view)\n 11. Security Headers (audit)\n 12. Request Timeout\n 13. Custom Configuration (view only)\n\n  0. Back\n========================================\nSelect: '; read -r choice
+  printf '\n========================================\n        NGINX GLOBAL SETTINGS\n========================================\n\n  1. Worker Processes (edit)\n  2. Worker Connections (edit)\n  3. Keepalive Timeout\n  4. Client Max Body Size\n  5. Gzip\n  6. Brotli (view)\n  7. HTTP/2 (view)\n  8. HTTP/3 (view)\n  9. Access Log (view)\n 10. Error Log (view)\n 11. Security Headers (audit)\n 12. Request Timeout\n 13. Custom Configuration (view only)\n\n  0. Back\n========================================\nSelect: '; read -r choice
   case "$choice" in
     1) key=worker_processes; printf 'auto or workers (1-64): '; read -r value; menu_exec nginx global set "$key" "$value" ;;
     2) key=worker_connections; printf 'Connections per worker (128-65535): '; read -r value; menu_exec nginx global set "$key" "$value" ;;
@@ -145,9 +145,10 @@ menu_nginx_global() {
 menu_nginx_website() {
   local domain choice value
   website_list; printf '\nDomain (blank to return): '; read -r domain; [[ -n "$domain" ]] || return
-  printf '\n1. View Config\n2. Edit Config (safe settings)\n3. Force HTTPS\n4. Security Headers / CSP\n5. Upload Limit\n6. Access Rules\n7. Rate Limit\n8. Static Cache\n9. Custom Rules\n10. Test Config\n0. Back\nSelect: '; read -r choice
+  printf '\n1. View Config\n2. Manual Edit Config\n3. Force HTTPS\n4. Security Headers / CSP\n5. Upload Limit\n6. Access Rules\n7. Rate Limit\n8. Static Cache\n9. Custom Rules\n10. Test Config\n0. Back\nSelect: '; read -r choice
   case "$choice" in
-    1|2) menu_exec nginx website view "$domain" ;;
+    1) menu_exec nginx website view "$domain" ;;
+    2) menu_exec nginx edit website "$domain" ;;
     3) menu_exec ssl enable "$domain" ;;
     4) printf 'CSP policy: '; read -r value; menu_exec website csp "$domain" "$value" ;;
     5) printf 'Upload limit (example 32m): '; read -r value; menu_exec nginx website set "$domain" upload-limit "$value" ;;
@@ -192,7 +193,8 @@ menu_nginx_restore() {
 
 menu_add_website() {
   local domain php folder
-  printf 'Domain: '; read -r domain
+  printf 'Domain (blank to return): '; read -r domain
+  [[ -n "$domain" ]] || return
   printf 'PHP version [%s]: ' "$DEFAULT_PHP_VERSION"; read -r php; php=${php:-$DEFAULT_PHP_VERSION}
   printf 'Web folder under public/ [blank = public]: '; read -r folder; folder=${folder%/}
   if [[ -n "$folder" ]]; then
@@ -202,8 +204,8 @@ menu_add_website() {
   fi
   menu_pause
 }
-menu_remove_website() { local domain; website_list; printf '\nDomain to remove: '; read -r domain; menu_exec website remove "$domain"; menu_pause; }
-menu_enable_ssl() { local domain email; printf 'Domain: '; read -r domain; printf 'Let\x27s Encrypt email (optional): '; read -r email; if [[ -n "$email" ]]; then menu_exec ssl enable "$domain" --email "$email"; else menu_exec ssl enable "$domain"; fi; menu_pause; }
+menu_remove_website() { local domain; website_list; printf '\nDomain to remove (blank to return): '; read -r domain; [[ -n "$domain" ]] || return; menu_exec website remove "$domain"; menu_pause; }
+menu_enable_ssl() { local domain email; printf 'Domain (blank to return): '; read -r domain; [[ -n "$domain" ]] || return; printf 'Let\x27s Encrypt email (optional): '; read -r email; if [[ -n "$email" ]]; then menu_exec ssl enable "$domain" --email "$email"; else menu_exec ssl enable "$domain"; fi; menu_pause; }
 
 menu_sftp() {
   local choice domain
@@ -319,7 +321,10 @@ menu_cron_add() {
     if [[ "$input_mode" == 1 ]]; then
       menu_exec cron website add "$website" --schedule "$schedule" --script "$script" --description "$description" "$enabled"
     else
+      website=${website,,}
+      if ! website_exists "$website"; then warn "Website not found: $website"; menu_pause; return 0; fi
       user=$(record_get "$(website_record_path "$website")" USER || true)
+      [[ -n "$user" ]] || { warn "Website user not found for $website."; menu_pause; return 0; }
       menu_exec cron add --user "$user" --schedule "$schedule" --command "$command" --description "$description" "$enabled" --type website --website "$website"
     fi
   else

@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 
-SFTP_CONFIG_FILE="$(root_path /etc/ssh/sshd_config.d/59-serverctl-sftp.conf)"
+SFTP_CONFIG_FILE="$(root_path /etc/ssh/sshd_config.d/10-serverctl-sftp.conf)"
+SFTP_LEGACY_CONFIG_FILE="$(root_path /etc/ssh/sshd_config.d/59-serverctl-sftp.conf)"
 
 cmd_sftp() {
   local sub=${1:-}; shift || true
@@ -104,8 +105,9 @@ sftp_apply_config() {
   sftp_render_config "$extra_domain" "$extra_user" "$extra_root" "$skip_domain" > "$candidate"
   ROLLBACK_FILES=()
   backup_config_file "$SFTP_CONFIG_FILE"
+  backup_config_file "$SFTP_LEGACY_CONFIG_FILE"
   atomic_write "$SFTP_CONFIG_FILE" 0644 root root < "$candidate"
-  rm -f -- "$candidate"
+  rm -f -- "$candidate" "$SFTP_LEGACY_CONFIG_FILE"
   if [[ "$SERVERCTL_TEST_MODE" != 1 ]]; then
     if ! sshd -t; then
       rollback_configs; ((had_config)) || rm -f -- "$SFTP_CONFIG_FILE"; return 1
@@ -133,39 +135,42 @@ sftp_password() {
   require_root
   local domain=${1:-} record user password enabled
   (($# == 1)) || die 'Usage: serverctl sftp password DOMAIN' "$EXIT_INVALID_ARGUMENT"
+  domain=${domain,,}
   validate_site_name "$domain" || die 'Invalid domain or IP address.' "$EXIT_VALIDATION"
   website_exists "$domain" || die 'Website not found.' "$EXIT_VALIDATION"
   record=$(website_record_path "$domain"); user=$(record_get "$record" USER); enabled=$(record_get "$record" SFTP_ENABLED || printf no)
   [[ "$enabled" == yes ]] || die "SFTP is disabled for $domain. Enable it first." "$EXIT_VALIDATION"
   password=$(sftp_generate_password); sftp_set_password "$user" "$password" || die 'Unable to set the SFTP password.' "$EXIT_SYSTEM"
   ok "SFTP password reset for $domain."
-  printf 'SFTP User: %s\nPassword:  %s\nHost:      %s\nPort:      22\nPath:      /public\n' "$user" "$password" "$domain"
+  printf 'SFTP User: %s\nPassword:  %s\nHost:      %s\nPort:      %s\nPath:      /public\n' "$user" "$password" "$domain" "$SSH_PORT"
 }
 
 sftp_enable() {
   require_root
   local domain=${1:-} record user password old_enabled
   (($# == 1)) || die 'Usage: serverctl sftp enable DOMAIN' "$EXIT_INVALID_ARGUMENT"
+  domain=${domain,,}
   validate_site_name "$domain" || die 'Invalid domain or IP address.' "$EXIT_VALIDATION"
   website_exists "$domain" || die 'Website not found.' "$EXIT_VALIDATION"
   record=$(website_record_path "$domain"); user=$(record_get "$record" USER); old_enabled=$(record_get "$record" SFTP_ENABLED || printf no)
   password=$(sftp_generate_password)
   sftp_prepare_site "$user" "$WEB_ROOT/$domain" || die 'Unable to prepare the website root for SFTP.' "$EXIT_SYSTEM"
-  sftp_set_password "$user" "$password" || die 'Unable to set the SFTP password.' "$EXIT_SYSTEM"
   update_record_value "$record" SFTP_ENABLED yes
   if ! sftp_apply_config; then
     update_record_value "$record" SFTP_ENABLED "$old_enabled"
-    sftp_restore_site_permissions "$user" "$WEB_ROOT/$domain" || true
+    [[ "$old_enabled" == yes ]] || sftp_restore_site_permissions "$user" "$WEB_ROOT/$domain" || true
     die 'Unable to validate or reload SSH SFTP configuration.' "$EXIT_VALIDATION"
   fi
+  sftp_set_password "$user" "$password" || die 'Unable to set the SFTP password.' "$EXIT_SYSTEM"
   ok "SFTP enabled for $domain."
-  printf 'SFTP User: %s\nPassword:  %s\nHost:      %s\nPort:      22\nPath:      /public\n' "$user" "$password" "$domain"
+  printf 'SFTP User: %s\nPassword:  %s\nHost:      %s\nPort:      %s\nPath:      /public\n' "$user" "$password" "$domain" "$SSH_PORT"
 }
 
 sftp_disable() {
   require_root
   local domain=${1:-} record user old_enabled
   (($# == 1)) || die 'Usage: serverctl sftp disable DOMAIN' "$EXIT_INVALID_ARGUMENT"
+  domain=${domain,,}
   validate_site_name "$domain" || die 'Invalid domain or IP address.' "$EXIT_VALIDATION"
   website_exists "$domain" || die 'Website not found.' "$EXIT_VALIDATION"
   record=$(website_record_path "$domain"); user=$(record_get "$record" USER); old_enabled=$(record_get "$record" SFTP_ENABLED || printf no)

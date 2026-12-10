@@ -19,10 +19,12 @@ status_once() {
     "$(human_bytes "$memory_used")" "$(human_bytes "$memory_total")" "$(human_bytes "$disk_used")" "$(human_bytes "$disk_total")" "$(human_bytes "$network_rx")" "$(human_bytes "$network_tx")"
   printf '\n%-18s %s\n' SERVICE STATUS
   print_service nginx nginx
-  local version; for version in $ALLOWED_PHP_VERSIONS; do [[ -e "/etc/php/$version/fpm" ]] && print_service "PHP $version FPM" "php$version-fpm"; done
+  local version ufw_out
+  for version in $ALLOWED_PHP_VERSIONS; do [[ -e "$(root_path "/etc/php/$version/fpm")" ]] && print_service "PHP $version FPM" "php$version-fpm"; done
   print_service MariaDB mariadb
   print_service Cron cron
-  if ufw status 2>/dev/null | grep -q 'Status: active'; then printf '%-18s %s\n' UFW RUNNING; else printf '%-18s %s\n' UFW STOPPED; fi
+  ufw_out=$(ufw status 2>/dev/null || true)
+  if grep -q 'Status: active' <<< "$ufw_out"; then printf '%-18s %s\n' UFW RUNNING; else printf '%-18s %s\n' UFW STOPPED; fi
   if aa-status --enabled >/dev/null 2>&1; then printf '%-18s %s\n' AppArmor ENABLED; else printf '%-18s %s\n' AppArmor DISABLED; fi
 }
 
@@ -39,30 +41,38 @@ cpu_usage() {
 
 network_bytes() {
   local interface rx=0 tx=0 value
+  shopt -s nullglob
   for interface in /sys/class/net/*; do
     [[ "$(basename "$interface")" == lo ]] && continue
-    read -r value < "$interface/statistics/rx_bytes"; rx=$((rx + value))
-    read -r value < "$interface/statistics/tx_bytes"; tx=$((tx + value))
+    [[ -r "$interface/statistics/rx_bytes" && -r "$interface/statistics/tx_bytes" ]] || continue
+    read -r value < "$interface/statistics/rx_bytes" || value=0; [[ "$value" =~ ^[0-9]+$ ]] && rx=$((rx + value))
+    read -r value < "$interface/statistics/tx_bytes" || value=0; [[ "$value" =~ ^[0-9]+$ ]] && tx=$((tx + value))
   done
+  shopt -u nullglob
   printf '%s %s\n' "$rx" "$tx"
 }
 
 print_service() { if service_is_active "$2"; then printf '%-18s %s\n' "$1" RUNNING; else printf '%-18s %s\n' "$1" STOPPED; fi; }
 
 cmd_health() {
-  local failures=0 warnings=0 usage memory_total memory_available memory_usage version
+  local failures=0 warnings=0 usage memory_total memory_available memory_usage=0 version ufw_out
   printf 'Server health\n'
   health_service nginx nginx "$failures"; failures=$HEALTH_FAILURES
   health_service MariaDB mariadb "$failures"; failures=$HEALTH_FAILURES
   health_service Cron cron "$failures"; failures=$HEALTH_FAILURES
   for version in $ALLOWED_PHP_VERSIONS; do
-    if [[ -d "/etc/php/$version/fpm" ]]; then health_service "PHP $version FPM" "php$version-fpm" "$failures"; failures=$HEALTH_FAILURES; fi
+    if [[ -d "$(root_path "/etc/php/$version/fpm")" ]]; then health_service "PHP $version FPM" "php$version-fpm" "$failures"; failures=$HEALTH_FAILURES; fi
   done
-  if ufw status 2>/dev/null | grep -q 'Status: active'; then ok 'Firewall active'; else error 'Firewall inactive'; ((++failures)); fi
+  ufw_out=$(ufw status 2>/dev/null || true)
+  if grep -q 'Status: active' <<< "$ufw_out"; then ok 'Firewall active'; else error 'Firewall inactive'; ((++failures)); fi
   if aa-status --enabled >/dev/null 2>&1; then ok 'AppArmor enabled'; else error 'AppArmor disabled'; ((++failures)); fi
   usage=$(df -P / | awk 'NR==2 {gsub(/%/,"",$5); print $5}')
   if ((usage >= 90)); then error "Disk usage critical: $usage%"; ((++failures)); elif ((usage >= 80)); then warn "Disk usage high: $usage%"; ((++warnings)); else ok "Disk usage: $usage%"; fi
-  memory_total=$(awk '/MemTotal/ {print $2}' /proc/meminfo); memory_available=$(awk '/MemAvailable/ {print $2}' /proc/meminfo); memory_usage=$((100 * (memory_total - memory_available) / memory_total))
+  memory_total=$(awk '/MemTotal/ {print $2}' /proc/meminfo 2>/dev/null || printf 0)
+  memory_available=$(awk '/MemAvailable/ {print $2}' /proc/meminfo 2>/dev/null || printf 0)
+  if [[ "$memory_total" =~ ^[0-9]+$ && "$memory_available" =~ ^[0-9]+$ && "$memory_total" -gt 0 ]]; then
+    memory_usage=$((100 * (memory_total - memory_available) / memory_total))
+  fi
   if ((memory_usage >= 95)); then error "RAM usage critical: $memory_usage%"; ((++failures)); elif ((memory_usage >= 85)); then warn "RAM usage high: $memory_usage%"; ((++warnings)); else ok "RAM usage: $memory_usage%"; fi
   if ((failures)); then printf 'CRITICAL (%d failures, %d warnings)\n' "$failures" "$warnings"; return 1
   elif ((warnings)); then printf 'WARNING (%d warnings)\n' "$warnings"; return 0
@@ -76,39 +86,59 @@ health_service() {
 }
 
 cmd_logs() {
+  require_root
   local type=${1:-}; [[ -n "$type" ]] || die "Log type is required." "$EXIT_INVALID_ARGUMENT"; shift || true
   local lines=100 file follow=0 search=""
-  lines=$(extract_flag_value --lines "$@" 2>/dev/null || printf 100)
+  while (($#)); do
+    case "$1" in
+      --lines) (($# >= 2)) || die "--lines requires 50, 100, or 500." "$EXIT_INVALID_ARGUMENT"; lines=$2; shift 2 ;;
+      --follow) follow=1; shift ;;
+      --search) (($# >= 2)) || die "--search requires text." "$EXIT_INVALID_ARGUMENT"; search=$2; shift 2 ;;
+      *) die "Unknown logs argument: $1" "$EXIT_INVALID_ARGUMENT" ;;
+    esac
+  done
   [[ "$lines" =~ ^(50|100|500)$ ]] || die "--lines must be 50, 100, or 500." "$EXIT_VALIDATION"
-  has_flag --follow "$@" && follow=1
-  search=$(extract_flag_value --search "$@" 2>/dev/null || true)
   [[ "$search" != *$'\n'* && "$search" != *$'\r'* && ${#search} -le 200 ]] || die "Invalid log search text." "$EXIT_VALIDATION"
   case "$type" in
-    nginx) file=/var/log/nginx/error.log ;;
-    php) file=$(find /var/log/php* -maxdepth 1 -type f -name '*fpm*.log' 2>/dev/null | head -1) ;;
-    mariadb) file=/var/log/mysql/error.log ;;
-    firewall) file=/var/log/ufw.log ;;
-    system) file=/var/log/syslog ;;
+    nginx) file=$(root_path /var/log/nginx/error.log) ;;
+    php) file=$(find "$(root_path /var/log)" -maxdepth 2 -type f -name 'php*fpm*.log' -print -quit 2>/dev/null || true) ;;
+    mariadb) file=$(root_path /var/log/mysql/error.log) ;;
+    firewall) file=$(root_path /var/log/ufw.log) ;;
+    system) file=$(root_path /var/log/syslog) ;;
     serverctl) file=$SERVERCTL_LOG_FILE ;;
     *) die "Unknown log type." "$EXIT_INVALID_ARGUMENT" ;;
   esac
   [[ -n "$file" && -f "$file" ]] || die "Log file is unavailable." "$EXIT_SYSTEM"
-  if [[ -n "$search" ]]; then grep -F -- "$search" "$file" | tail -n "$lines" || true
-  elif ((follow)); then tail -n "$lines" -f -- "$file"; else tail -n "$lines" -- "$file"; fi
+  if [[ -n "$search" && "$follow" == 1 ]]; then
+    tail -n "$lines" -f -- "$file" | grep --line-buffered -F -- "$search" || true
+  elif [[ -n "$search" ]]; then
+    grep -F -- "$search" "$file" | tail -n "$lines" || true
+  elif ((follow)); then
+    tail -n "$lines" -f -- "$file"
+  else
+    tail -n "$lines" -- "$file"
+  fi
 }
 
 cmd_firewall() {
   local sub=${1:-}; shift || true
   case "$sub" in
-    status|list) ufw status numbered ;;
-    reload) require_root; backup_ufw; run_cmd ufw reload; ok 'Firewall reloaded.' ;;
+    status|list) require_root; (($# == 0)) || die "firewall $sub accepts no arguments." "$EXIT_INVALID_ARGUMENT"; ufw status numbered ;;
+    reload) require_root; (($# == 0)) || die "firewall reload accepts no arguments." "$EXIT_INVALID_ARGUMENT"; backup_ufw; run_cmd ufw reload; ok 'Firewall reloaded.' ;;
     add) firewall_add "$@" ;;
     remove) firewall_remove "$@" ;;
     *) die "Usage: serverctl firewall <status|list|add|remove|reload>" "$EXIT_INVALID_ARGUMENT" ;;
   esac
 }
 
-backup_ufw() { local target="$BACKUP_DIR/config-ufw-$(backup_timestamp).tar.gz"; [[ -d /etc/ufw ]] && tar -C /etc -czf "$target" ufw; }
+backup_ufw() {
+  local etc_dir ufw_dir target
+  etc_dir=$(root_path /etc)
+  ufw_dir="$etc_dir/ufw"
+  [[ -d "$ufw_dir" ]] || return 0
+  target="$BACKUP_DIR/config-ufw-$(backup_timestamp).tar.gz"
+  tar -C "$etc_dir" -czf "$target" ufw
+}
 
 firewall_add() {
   require_root
@@ -126,9 +156,17 @@ firewall_add() {
 
 firewall_remove() {
   require_root
-  local number=${1:-}; [[ "$number" =~ ^[0-9]+$ ]] || die "Provide a numbered UFW rule." "$EXIT_VALIDATION"
+  local number=${1:-} rule_line
   (($# == 1)) || die "firewall remove accepts one rule number." "$EXIT_INVALID_ARGUMENT"
-  ufw status numbered; confirm "Delete UFW rule $number?" || die "Cancelled." "$EXIT_GENERAL"
+  [[ "$number" =~ ^[1-9][0-9]*$ ]] || die "Provide a valid numbered UFW rule (1 or higher)." "$EXIT_VALIDATION"
+  local ufw_numbered
+  ufw_numbered=$(ufw status numbered 2>/dev/null || true)
+  printf '%s\n' "$ufw_numbered"
+  rule_line=$(grep -E "^\[[[:space:]]*$number\]" <<< "$ufw_numbered" || true)
+  if grep -Eq "(^|[[:space:]/:])$SSH_PORT(/tcp)?([[:space:]]|$)" <<< "$rule_line"; then
+    warn "WARNING: Rule $number appears to match the configured SSH port ($SSH_PORT). Deleting it may lock you out."
+  fi
+  confirm "Delete UFW rule $number?" || die "Cancelled." "$EXIT_GENERAL"
   backup_ufw; run_cmd ufw --force delete "$number"; ok 'Firewall rule removed.'
 }
 
@@ -140,7 +178,7 @@ cmd_update() {
     security) (($# == 0)) || die 'update security accepts no arguments.' "$EXIT_INVALID_ARGUMENT"; update_install security ;;
     all) (($# == 0)) || die 'update all accepts no arguments.' "$EXIT_INVALID_ARGUMENT"; update_install all ;;
     history) (($# == 0)) || die 'update history accepts no arguments.' "$EXIT_INVALID_ARGUMENT"; update_history ;;
-    health) (($# == 0)) || die 'update health accepts no arguments.' "$EXIT_INVALID_ARGUMENT"; apt_lock_check; update_precheck ;;
+    health) (($# == 0)) || die 'update health accepts no arguments.' "$EXIT_INVALID_ARGUMENT"; require_root; apt_lock_check; update_precheck ;;
     reboot-status) (($# == 0)) || die 'update reboot-status accepts no arguments.' "$EXIT_INVALID_ARGUMENT"; update_reboot_status ;;
     *) die "Usage: serverctl update <serverctl|check|security|all|history|health|reboot-status>" "$EXIT_INVALID_ARGUMENT" ;;
   esac
@@ -154,6 +192,8 @@ serverctl_source_dir() {
   local candidate git_root allow_missing=0
   [[ "${1:-}" == --allow-missing ]] && allow_missing=1
   if [[ -n "$SERVERCTL_SOURCE_DIR" ]]; then
+    [[ -d "$SERVERCTL_SOURCE_DIR" ]] || die "Configured serverctl source directory does not exist: $SERVERCTL_SOURCE_DIR" "$EXIT_VALIDATION"
+    serverctl_source_is_trusted "$SERVERCTL_SOURCE_DIR" || die "Configured serverctl source must be root-owned and not writable by group or others: $SERVERCTL_SOURCE_DIR" "$EXIT_PERMISSION"
     git_root=$(git -C "$SERVERCTL_SOURCE_DIR" rev-parse --show-toplevel 2>/dev/null || true)
     [[ -n "$git_root" ]] || die "Configured serverctl source directory is not a Git repository: $SERVERCTL_SOURCE_DIR" "$EXIT_VALIDATION"
     serverctl_source_is_trusted "$git_root" || die "Configured serverctl source must be root-owned and not writable by group or others: $git_root" "$EXIT_PERMISSION"
@@ -161,11 +201,14 @@ serverctl_source_dir() {
     return 0
   fi
   for candidate in "$SERVERCTL_BOOTSTRAP_SOURCE_DIR" /opt/serverctl/source; do
-    if [[ -d "$candidate" ]] && git -C "$candidate" rev-parse --is-inside-work-tree >/dev/null 2>&1; then
-      git_root=$(git -C "$candidate" rev-parse --show-toplevel)
-      serverctl_source_is_trusted "$git_root" || die "serverctl source is not root-controlled: $git_root" "$EXIT_PERMISSION"
-      printf '%s' "$git_root"
-      return 0
+    if [[ -d "$candidate" ]]; then
+      serverctl_source_is_trusted "$candidate" || die "serverctl source is not root-controlled: $candidate" "$EXIT_PERMISSION"
+      if git -C "$candidate" rev-parse --is-inside-work-tree >/dev/null 2>&1; then
+        git_root=$(git -C "$candidate" rev-parse --show-toplevel)
+        serverctl_source_is_trusted "$git_root" || die "serverctl source is not root-controlled: $git_root" "$EXIT_PERMISSION"
+        printf '%s' "$git_root"
+        return 0
+      fi
     fi
   done
   ((allow_missing)) && return "$EXIT_VALIDATION"
@@ -173,8 +216,16 @@ serverctl_source_dir() {
 }
 
 serverctl_source_is_trusted() {
-  local source_dir=$1 unsafe
+  local source_dir=$1 unsafe current owner mode
   [[ "$SERVERCTL_TEST_MODE" == 1 ]] && return 0
+  current=$(readlink -f -- "$source_dir" 2>/dev/null || printf '%s' "$source_dir")
+  while [[ -n "$current" && "$current" != / ]]; do
+    owner=$(stat -c '%u' -- "$current" 2>/dev/null || printf '')
+    mode=$(stat -c '%a' -- "$current" 2>/dev/null || printf '')
+    [[ "$owner" == 0 ]] || return 1
+    (( (8#${mode:-777} & 0022) == 0 )) || return 1
+    current=$(dirname -- "$current")
+  done
   unsafe=$(find "$source_dir" -xdev \( ! -user root -o -perm /0022 \) -print -quit 2>/dev/null || true)
   [[ -z "$unsafe" ]]
 }
@@ -187,7 +238,7 @@ serverctl_remote_is_official() {
 }
 
 serverctl_prepare_source() {
-  local source_dir
+  local source_dir state_mode=0750
   if source_dir=$(serverctl_source_dir --allow-missing); then
     printf '%s' "$source_dir"
     return 0
@@ -196,7 +247,8 @@ serverctl_prepare_source() {
   source_dir="$SERVERCTL_BOOTSTRAP_SOURCE_DIR"
   [[ ! -e "$source_dir" ]] || die "The automatic update source path exists but is not a Git repository: $source_dir" "$EXIT_VALIDATION"
   info "No local serverctl source found; cloning $SERVERCTL_REPOSITORY_URL" >&2
-  run_cmd install -d -m 0750 "$STATE_DIR" >&2
+  [[ -d "$STATE_DIR/dashboard" ]] && state_mode=0751
+  run_cmd install -d -m "$state_mode" "$STATE_DIR" >&2
   run_cmd git clone --branch main --single-branch --depth 1 "$SERVERCTL_REPOSITORY_URL" "$source_dir" >&2
   printf '%s' "$source_dir"
 }
@@ -248,9 +300,6 @@ serverctl_update_source() {
       units_updated=1
     done
     ((units_updated == 0)) || run_cmd systemctl daemon-reload
-    if [[ "$SERVERCTL_TEST_MODE" != 1 ]]; then
-      run_cmd systemctl disable --now serverctl-backup.timer
-    fi
   fi
   if [[ -f "$source_dir/etc/systemd/system/serverctl-php-fpm-dashboard.conf" ]]; then
     for php_version in $ALLOWED_PHP_VERSIONS; do
@@ -288,17 +337,18 @@ serverctl_update_source() {
     run_cmd install -m 0440 "$source_dir/etc/sudoers.d/serverctl" "$sudoers_file"
   fi
   if [[ -d "$source_dir/dashboard" ]]; then
+    has_command rsync || die 'rsync is required to update Dashboard files.' "$EXIT_SYSTEM"
     dashboard_dir="$(root_path /opt/serverctl/dashboard)"
     run_cmd install -d -m 0755 -o root -g root "$dashboard_dir"
     run_cmd rsync -a --delete -- "$source_dir/dashboard/" "$dashboard_dir/"
-    run_cmd chown -R root:root "$dashboard_dir"
+    run_cmd chown -R root:root "$dashboard_dir/public"
     run_cmd chmod o+x "$dashboard_dir"
-    run_cmd find "$dashboard_dir" -type d -path "$dashboard_dir/public*" -exec chmod 0755 {} +
-    run_cmd find "$dashboard_dir" -type f -path "$dashboard_dir/public/*" -exec chmod 0644 {} +
+    run_cmd find "$dashboard_dir/public" -type d -exec chmod 0755 {} +
+    run_cmd find "$dashboard_dir/public" -type f -exec chmod 0644 {} +
     for file in "$dashboard_dir/app" "$dashboard_dir/views"; do
       [[ -d "$file" ]] || continue
-      run_cmd chown root:www-data "$file"
-      run_cmd chmod 0750 "$file"
+      run_cmd find "$file" -type d -exec chown root:www-data {} +
+      run_cmd find "$file" -type d -exec chmod 0750 {} +
       run_cmd find "$file" -type f -exec chown root:www-data {} +
       run_cmd find "$file" -type f -exec chmod 0640 {} +
     done
@@ -335,7 +385,7 @@ apt_lock_check() {
 }
 
 update_collect() {
-  APT_SIM_OUTPUT=$(apt-get -s upgrade 2>&1) || { printf '%s\n' "$APT_SIM_OUTPUT"; die 'APT simulation failed.' "$EXIT_SYSTEM"; }
+  APT_SIM_OUTPUT=$(LC_ALL=C apt-get -s upgrade 2>&1) || { printf '%s\n' "$APT_SIM_OUTPUT"; die 'APT simulation failed.' "$EXIT_SYSTEM"; }
   UPDATE_TOTAL=$(grep -c '^Inst ' <<< "$APT_SIM_OUTPUT" || true)
   UPDATE_SECURITY=$(grep '^Inst ' <<< "$APT_SIM_OUTPUT" | grep -Eci 'security|UbuntuESMApps|UbuntuESMInfra' || true)
   UPDATE_NEW=$(sed -nE 's/.* ([0-9]+) newly installed.*/\1/p' <<< "$APT_SIM_OUTPUT" | tail -1); UPDATE_NEW=${UPDATE_NEW:-0}
@@ -396,17 +446,18 @@ update_precheck() {
   if service_is_active nginx; then update_check_line Nginx PASS; else update_check_line Nginx CRITICAL; ((++failures)); fi
   if nginx -t >/dev/null 2>&1; then update_check_line 'Nginx Config' PASS; else update_check_line 'Nginx Config' CRITICAL; ((++failures)); fi
   local php_fail=0 php_found=0
-  for php_version in $ALLOWED_PHP_VERSIONS; do if [[ -d "/etc/php/$php_version/fpm" ]]; then php_found=1; service_is_active "php$php_version-fpm" || php_fail=1; fi; done
+  for php_version in $ALLOWED_PHP_VERSIONS; do if [[ -d "$(root_path "/etc/php/$php_version/fpm")" ]]; then php_found=1; service_is_active "php$php_version-fpm" || php_fail=1; fi; done
   if ((php_found && php_fail == 0)); then update_check_line PHP-FPM PASS; else update_check_line PHP-FPM CRITICAL; ((++failures)); fi
   if service_is_active mariadb && mariadb --protocol=socket -Nse 'SELECT 1' >/dev/null 2>&1; then update_check_line MariaDB PASS; else update_check_line MariaDB CRITICAL; ((++failures)); fi
-  local ssl_fail=0 website_fail=0 url
+  local ssl_fail=0 website_fail=0 url http_code
   shopt -s nullglob
   for record in "$STATE_DIR"/websites/*.conf; do
     domain=$(record_get "$record" DOMAIN); ssl=$(record_get "$record" SSL); url="http://$domain"
     if [[ "$ssl" == yes ]]; then
       url="https://$domain"; openssl x509 -checkend $((3*86400)) -noout -in "$(root_path /etc/letsencrypt/live)/$domain/cert.pem" >/dev/null 2>&1 || ssl_fail=1
     fi
-    curl -fsSIL --max-time 5 "$url" >/dev/null 2>&1 || website_fail=1
+    http_code=$(curl -sS -o /dev/null -w '%{http_code}' --max-time 5 "$url" 2>/dev/null || printf 000)
+    [[ "$http_code" =~ ^[234][0-9][0-9]$ ]] || website_fail=1
   done
   shopt -u nullglob
   if ((ssl_fail)); then update_check_line SSL CRITICAL; ((++failures)); else update_check_line SSL PASS; fi
@@ -429,11 +480,16 @@ update_install() {
   ((UPDATE_REMOVED == 0)) || die 'APT proposes removing packages; automatic update was blocked for administrator review.' "$EXIT_VALIDATION"
   if [[ "$mode" == security ]]; then confirm 'Install the listed security updates?' || die 'Cancelled.' "$EXIT_GENERAL"; else confirm 'Install all current-release updates (no distribution upgrade)?' || die 'Cancelled.' "$EXIT_GENERAL"; fi
   mkdir -p "$LOG_DIR"; update_log="$LOG_DIR/update-$(date '+%Y%m%d-%H%M%S').log"; start_time=$(date +%s)
+  local start_stamp update_rc=0 apt_frontend=readline fallback_count=$UPDATE_TOTAL
+  start_stamp=$(date -d "@$start_time" '+%Y-%m-%d %H:%M:%S')
+  [[ ! -t 0 || "$SERVERCTL_ASSUME_YES" == 1 ]] && apt_frontend=noninteractive
+  [[ "$mode" == security ]] && fallback_count=$UPDATE_SECURITY
   info 'APT is updating packages. Do not stop this process.'
-  set +e
-  if [[ "$mode" == security ]]; then unattended-upgrade -v 2>&1 | tee -a "$update_log"; update_rc=${PIPESTATUS[0]}
-  else DEBIAN_FRONTEND=readline apt-get -y upgrade 2>&1 | tee -a "$update_log"; update_rc=${PIPESTATUS[0]}; fi
-  set -e
+  if [[ "$mode" == security ]]; then
+    if unattended-upgrade -v 2>&1 | tee -a "$update_log"; then update_rc=0; else update_rc=${PIPESTATUS[0]}; fi
+  else
+    if DEBIAN_FRONTEND="$apt_frontend" apt-get -y upgrade 2>&1 | tee -a "$update_log"; then update_rc=0; else update_rc=${PIPESTATUS[0]}; fi
+  fi
   if ((update_rc != 0)); then
     update_write_history "$mode" FAILED "$UPDATE_TOTAL" "$UPDATE_SECURITY" "$update_log"
     error "APT returned exit $update_rc. Configuration backup was preserved at $LAST_UPDATE_BACKUP. Review $update_log"; return "$EXIT_SYSTEM"
@@ -442,26 +498,35 @@ update_install() {
   if grep -Eqi 'configuration file.*(modified|conflict)|conffile.*prompt|dpkg: error processing' "$update_log"; then
     warn 'A package configuration message requires administrator review. No force-overwrite action was taken.'; result=WARNING
   fi
-  package_count=$(awk -v start="$start_time" '$1" "$2 >= strftime("%Y-%m-%d %H:%M:%S",start) && $3=="upgrade" {count++} END {print count+0}' /var/log/dpkg.log 2>/dev/null || printf "$UPDATE_TOTAL")
+  package_count=$(awk -v start="$start_stamp" '$1" "$2 >= start && $3=="upgrade" {count++} END {print count+0}' "$(root_path /var/log/dpkg.log)" 2>/dev/null || printf '%s' "$fallback_count")
   update_write_history "$mode" "$result" "$package_count" "$UPDATE_SECURITY" "$update_log"
-  printf '\n========================================\n       UPDATE COMPLETED%s\n========================================\nPackages Updated : %s\nSecurity Updates  : %s\nResult            : %s\nReboot Required   : %s\n========================================\n' "$([[ "$result" == WARNING ]] && printf ' WITH WARNING')" "$package_count" "$UPDATE_SECURITY" "$result" "$([[ -f /var/run/reboot-required ]] && printf YES || printf NO)"
+  printf '\n========================================\n       UPDATE COMPLETED%s\n========================================\nPackages Updated : %s\nSecurity Updates  : %s\nResult            : %s\nReboot Required   : %s\n========================================\n' "$([[ "$result" == WARNING ]] && printf ' WITH WARNING')" "$package_count" "$UPDATE_SECURITY" "$result" "$([[ -f "$(root_path /var/run/reboot-required)" ]] && printf YES || printf NO)"
   [[ "$result" == SUCCESS ]] || { warn "Do not remove backup $LAST_UPDATE_BACKUP. Administrator review is required; packages were not downgraded automatically."; return "$EXIT_SYSTEM"; }
 }
 
 update_post_check() {
-  local failures=0 version record domain ssl url has_ssl=0 disk_usage memory_total memory_available memory_usage
+  local failures=0 version record domain ssl url has_ssl=0 disk_usage memory_total memory_available memory_usage=0 ss_out http_code
   printf '\nPOST-UPDATE CHECK\n=================\n'
   if service_is_active nginx; then update_check_line Nginx PASS; else update_check_line Nginx CRITICAL; ((++failures)); fi
   if nginx -t >/dev/null 2>&1; then update_check_line 'Nginx Config' PASS; else update_check_line 'Nginx Config' CRITICAL; ((++failures)); fi
-  for version in $ALLOWED_PHP_VERSIONS; do if [[ -d "/etc/php/$version/fpm" ]] && ! service_is_active "php$version-fpm"; then update_check_line "PHP $version" CRITICAL; ((++failures)); fi; done
+  for version in $ALLOWED_PHP_VERSIONS; do if [[ -d "$(root_path "/etc/php/$version/fpm")" ]] && ! service_is_active "php$version-fpm"; then update_check_line "PHP $version" CRITICAL; ((++failures)); fi; done
   if service_is_active mariadb && mariadb --protocol=socket -Nse 'SELECT 1' >/dev/null 2>&1; then update_check_line MariaDB PASS; else update_check_line MariaDB CRITICAL; ((++failures)); fi
-  ss -Hln sport = :80 2>/dev/null | grep -q . && update_check_line 'Port 80' PASS || { update_check_line 'Port 80' CRITICAL; ((++failures)); }
+  ss_out=$(ss -Hln sport = :80 2>/dev/null || true)
+  [[ -n "$ss_out" ]] && update_check_line 'Port 80' PASS || { update_check_line 'Port 80' CRITICAL; ((++failures)); }
   shopt -s nullglob
-  for record in "$STATE_DIR"/websites/*.conf; do domain=$(record_get "$record" DOMAIN); ssl=$(record_get "$record" SSL); url="http://$domain"; if [[ "$ssl" == yes ]]; then url="https://$domain"; has_ssl=1; fi; if curl -fsSIL --max-time 8 "$url" >/dev/null 2>&1; then printf '%-32s PASS\n' "$domain"; else printf '%-32s WARNING\n' "$domain"; ((++failures)); fi; done
+  for record in "$STATE_DIR"/websites/*.conf; do
+    domain=$(record_get "$record" DOMAIN); ssl=$(record_get "$record" SSL); url="http://$domain"
+    if [[ "$ssl" == yes ]]; then url="https://$domain"; has_ssl=1; fi
+    http_code=$(curl -sS -o /dev/null -w '%{http_code}' --max-time 8 "$url" 2>/dev/null || printf 000)
+    if [[ "$http_code" =~ ^[234][0-9][0-9]$ ]]; then printf '%-32s PASS\n' "$domain"; else printf '%-32s WARNING\n' "$domain"; ((++failures)); fi
+  done
   shopt -u nullglob
-  if ((has_ssl)); then ss -Hln sport = :443 2>/dev/null | grep -q . && update_check_line 'Port 443' PASS || { update_check_line 'Port 443' CRITICAL; ((++failures)); }; else update_check_line 'Port 443' 'N/A'; fi
+  if ((has_ssl)); then ss_out=$(ss -Hln sport = :443 2>/dev/null || true); [[ -n "$ss_out" ]] && update_check_line 'Port 443' PASS || { update_check_line 'Port 443' CRITICAL; ((++failures)); }; else update_check_line 'Port 443' 'N/A'; fi
   disk_usage=$(df -P / | awk 'NR==2 {gsub(/%/,"",$5); print $5}'); ((disk_usage < 95)) && update_check_line Disk PASS || { update_check_line Disk CRITICAL; ((++failures)); }
-  memory_total=$(awk '/MemTotal/ {print $2}' /proc/meminfo); memory_available=$(awk '/MemAvailable/ {print $2}' /proc/meminfo); memory_usage=$((100 * (memory_total-memory_available) / memory_total))
+  memory_total=$(awk '/MemTotal/ {print $2}' /proc/meminfo 2>/dev/null || printf 0); memory_available=$(awk '/MemAvailable/ {print $2}' /proc/meminfo 2>/dev/null || printf 0)
+  if [[ "$memory_total" =~ ^[0-9]+$ && "$memory_available" =~ ^[0-9]+$ && "$memory_total" -gt 0 ]]; then
+    memory_usage=$((100 * (memory_total - memory_available) / memory_total))
+  fi
   ((memory_usage < 95)) && update_check_line Memory PASS || { update_check_line Memory CRITICAL; ((++failures)); }
   ((failures == 0))
 }
@@ -480,7 +545,7 @@ update_history() {
 
 update_reboot_status() {
   printf '\n========================================\n        REBOOT STATUS\n========================================\nCurrent Kernel   : %s\nInstalled Kernel: %s\n' "$(uname -r)" "$(dpkg-query -W -f='${Version}\n' 'linux-image-*' 2>/dev/null | sort -V | tail -1 || printf unknown)"
-  if [[ -f /var/run/reboot-required ]]; then printf 'Reboot Required : YES\nReason:\n'; sed -n '1,20p' /var/run/reboot-required.pkgs 2>/dev/null || printf 'Kernel or core library update detected.\n'; warn 'Reboot later during a planned maintenance window; serverctl will not reboot automatically.'
+  if [[ -f "$(root_path /var/run/reboot-required)" ]]; then printf 'Reboot Required : YES\nReason:\n'; sed -n '1,20p' "$(root_path /var/run/reboot-required.pkgs)" 2>/dev/null || printf 'Kernel or core library update detected.\n'; warn 'Reboot later during a planned maintenance window; serverctl will not reboot automatically.'
   else printf 'Reboot Required : NO\n'; fi
   printf '========================================\n'
 }

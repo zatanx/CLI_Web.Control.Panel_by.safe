@@ -39,8 +39,22 @@ website_root() {
   csp=$(record_get "$record" CSP || true); upload_limit=$(record_get "$record" UPLOAD_LIMIT || printf 32m)
   rate_burst=$(record_get "$record" RATE_BURST || printf 40); static_cache=$(record_get "$record" STATIC_CACHE || printf off)
   document_root=$(web_document_root "$domain" "$folder"); assert_safe_web_path "$document_root"; nginx_file="$(nginx_available_dir)/$domain.conf"
-  mkdir -p -- "$document_root"; chown "$user:www-data" "$document_root"; chmod 2750 "$document_root"
-  sftp_repair_content_permissions "$document_root" || die "Unable to prepare the selected website folder." "$EXIT_SYSTEM"
+  mkdir -p -- "$document_root"
+  if [[ "$SERVERCTL_TEST_MODE" != 1 ]]; then
+    local walk="$WEB_ROOT/$domain/public" segment
+    if [[ -n "$folder" && "$folder" != . ]]; then
+      local IFS=/
+      for segment in $folder; do
+        walk="$walk/$segment"
+        chown "$user:www-data" "$walk"
+        chmod 2750 "$walk"
+      done
+    else
+      chown "$user:www-data" "$document_root"
+      chmod 2750 "$document_root"
+    fi
+    sftp_repair_content_permissions "$document_root" || die "Unable to prepare the selected website folder." "$EXIT_SYSTEM"
+  fi
   ROLLBACK_FILES=(); backup_config_file "$nginx_file"
   render_nginx_site "$domain" "$php" "$ssl" "$csp" "$upload_limit" "$rate_burst" "$static_cache" "$nginx_file" "$document_root"
   if ! validate_nginx; then rollback_configs; die "Nginx rejected the selected website folder; configuration restored." "$EXIT_VALIDATION"; fi
@@ -109,7 +123,7 @@ EOF
 <!doctype html><html lang="en"><meta charset="utf-8"><title>$domain</title><h1>$domain is ready</h1></html>
 EOF
   fi
-  render_php_pool "$domain" "$php" "$user"
+  render_php_pool "$domain" "$php" "$user" no
   render_nginx_site "$domain" "$php" no "default-src 'self'; object-src 'none'; frame-ancestors 'self'; base-uri 'self'" 32m 40 off "$(nginx_available_dir)/$domain.conf" "$document_root"
   mkdir -p -- "$(nginx_enabled_dir)"
   [[ -L "$link" ]] || ln -s "$site_config" "$link"
@@ -122,7 +136,7 @@ EOF
   fi
   save_website_record "$domain" "$php" "$user" no online yes "$document_root"
   ok "Website created: http://$domain ($document_root)"
-  printf 'SFTP User: %s\nPassword:  %s\nHost:      %s\nPort:      22\nPath:      /public\n' "$user" "$sftp_password" "$domain"
+  printf 'SFTP User: %s\nPassword:  %s\nHost:      %s\nPort:      %s\nPath:      /public\n' "$user" "$sftp_password" "$domain" "$SSH_PORT"
 }
 
 website_remove() {
@@ -202,6 +216,9 @@ _website_remove_locked() {
     warn "PHP-FPM service php$php-fpm is not active; skipping reload during website removal."
   fi
   commit_configs
+  if declare -F cron_delete_website_jobs >/dev/null 2>&1; then
+    cron_delete_website_jobs "$domain" || warn "Website removed, but associated Cron jobs could not be cleaned up."
+  fi
   sftp_apply_config "" "" "" "$domain" || warn "Website removed, but the SFTP SSH configuration could not be reloaded."
   remove_website_user "$user" || true
   rm -rf -- "$site_root"
@@ -213,6 +230,7 @@ website_csp() {
   require_root
   local domain=${1:-} policy=${2:-}
   (($# == 2)) && [[ -n "$domain" && -n "$policy" ]] || die "Usage: serverctl website csp DOMAIN 'POLICY'" "$EXIT_INVALID_ARGUMENT"
+  domain=${domain,,}
   validate_site_name "$domain" || die "Invalid domain or IP address." "$EXIT_VALIDATION"
   validate_csp "$policy" || die "CSP must be 1-1024 printable characters and cannot contain double quotes, backslashes, or newlines." "$EXIT_VALIDATION"
   website_exists "$domain" || die "Website not found." "$EXIT_VALIDATION"
@@ -228,6 +246,7 @@ website_csp() {
 
 website_health() {
   local domain=${1:-}; (($# == 1)) || die "Domain is required and no extra arguments are allowed." "$EXIT_INVALID_ARGUMENT"
+  domain=${domain,,}
   validate_site_name "$domain" || die "Invalid domain or IP address." "$EXIT_VALIDATION"
   website_exists "$domain" || die "Website not found." "$EXIT_VALIDATION"
   local file php socket failures=0

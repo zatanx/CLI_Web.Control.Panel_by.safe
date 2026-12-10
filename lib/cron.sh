@@ -109,7 +109,7 @@ cron_split_command() {
 cron_validate_command() {
   local command=${1:-} executable token normalized
   [[ -n "$command" && ${#command} -le 4096 ]] || return 1
-  [[ "$command" != *$'\n'* && "$command" != *$'\r'* && "$command" != *'..'* && "$command" != *'//' ]] || return 1
+  [[ "$command" != *$'\n'* && "$command" != *$'\r'* && "$command" != *'..'* ]] || return 1
   cron_split_command "$command" || return 1
   normalized=${CRON_COMMAND_PARTS[*]}
   # This character allow-list intentionally excludes shell syntax, quoting,
@@ -117,10 +117,13 @@ cron_validate_command() {
   # never executed by a shell.
   [[ "$normalized" =~ ^[-A-Za-z0-9_./:@%+=,?~]+([[:space:]]+[-A-Za-z0-9_./:@%+=,?~]+)*$ ]] || return 1
   executable=${CRON_COMMAND_PARTS[0]}
-  [[ "$executable" == /* ]] || return 1
+  [[ "$executable" == /* && "$executable" != *'//'* ]] || return 1
   cron_allowed_executable "$executable" || return 1
   if [[ "$SERVERCTL_TEST_MODE" != 1 && ! -x "$executable" ]]; then return 1; fi
-  for token in "${CRON_COMMAND_PARTS[@]}"; do [[ "$token" != *'..'* ]] || return 1; done
+  for token in "${CRON_COMMAND_PARTS[@]}"; do
+    [[ "$token" != *'..'* ]] || return 1
+    if [[ "$token" == /* && "$token" == *'//'* ]]; then return 1; fi
+  done
 }
 
 cron_parse_full_line() {
@@ -203,16 +206,16 @@ cron_job_files() {
 }
 
 cron_next_run() {
-  local schedule=${1:-} current target day_epoch day_offset day_value month_value weekday_value date_value candidate hour minute
+  local schedule=${1:-} current target base_date day_offset day_value month_value weekday_value date_value candidate hour minute formatted_candidate
   cron_validate_expression "$schedule" || { printf '—'; return 0; }
   current=$(date +%s)
   target=$((current - current % 60 + 60))
   cron_split_schedule "$schedule"
-  day_epoch=$(date -d "$(date '+%Y-%m-%d') 00:00" +%s 2>/dev/null || printf 0)
-  # Iterate over calendar days and only the matching hour/minute fields. This
-  # avoids spawning `date` once per minute when the Dashboard refreshes.
+  base_date=$(date '+%Y-%m-%d')
+  # Iterate over calendar days using calendar arithmetic (DST-safe) and only
+  # evaluate matching hour/minute fields.
   for ((day_offset=0; day_offset<=366; day_offset++)); do
-    date_value=$(date -d "@$day_epoch" '+%Y-%m-%d %d %m %w' 2>/dev/null || true)
+    date_value=$(date -d "$base_date +$day_offset days" '+%Y-%m-%d %d %m %w' 2>/dev/null || true)
     read -r date_value day_value month_value weekday_value <<< "$date_value"
     [[ "$day_value" =~ ^[0-9]+$ && "$month_value" =~ ^[0-9]+$ && "$weekday_value" =~ ^[0-9]+$ ]] || break
     day_value=$((10#$day_value)); month_value=$((10#$month_value)); weekday_value=$((10#$weekday_value))
@@ -221,12 +224,12 @@ cron_next_run() {
         cron_field_matches "$CRON_HOUR" "$hour" 0 23 || continue
         for ((minute=0; minute<=59; minute++)); do
           cron_field_matches "$CRON_MINUTE" "$minute" 0 59 || continue
-          candidate=$((day_epoch + hour * 3600 + minute * 60))
-          if ((candidate >= target)); then date -d "@$candidate" '+%Y-%m-%d %H:%M' 2>/dev/null; return 0; fi
+          formatted_candidate=$(printf '%s %02d:%02d' "$date_value" "$hour" "$minute")
+          candidate=$(date -d "$formatted_candidate" +%s 2>/dev/null || printf 0)
+          if ((candidate >= target)); then printf '%s' "$formatted_candidate"; return 0; fi
         done
       done
     fi
-    day_epoch=$((day_epoch + 86400))
   done
   printf '—'
 }
@@ -432,9 +435,11 @@ cron_execute_command() {
   elif [[ "$SERVERCTL_TEST_MODE" != 1 ]]; then home=$(getent passwd "$user" | cut -d: -f6); home=${home:-/}
   fi
   runner=(/usr/bin/env -i "PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin" "HOME=$home" "USER=$user" "LOGNAME=$user")
-  if has_command timeout; then runner=(/usr/bin/timeout --signal=TERM --kill-after=10s "$CRON_TIMEOUT_SECONDS" "${runner[@]}"); fi
   if [[ "$SERVERCTL_TEST_MODE" != 1 && ${EUID:-$(id -u)} -eq 0 && "$user" != root ]]; then
     runner=(/usr/sbin/runuser -u "$user" -- "${runner[@]}")
+  fi
+  if has_command timeout; then
+    runner=(/usr/bin/timeout --signal=TERM --kill-after=10s "$CRON_TIMEOUT_SECONDS" "${runner[@]}")
   fi
   if [[ "$SERVERCTL_TEST_MODE" == 1 ]]; then
     if [[ "$discard_output" == yes ]]; then : > "$stdout_file"; else printf '[serverctl test mode] command execution skipped.\n' > "$stdout_file"; fi
@@ -442,7 +447,10 @@ cron_execute_command() {
     printf '0'
     return 0
   fi
-  if "${runner[@]}" "${parts[@]}" >"$stdout_file" 2>"$stderr_file"; then rc=0; else rc=$?; fi
+  if (
+    if [[ -n "${CRON_LOCK_FD:-}" ]]; then exec {CRON_LOCK_FD}>&-; fi
+    exec "${runner[@]}" "${parts[@]}" >"$stdout_file" 2>"$stderr_file"
+  ); then rc=0; else rc=$?; fi
   if [[ "$discard_output" == yes ]]; then : > "$stdout_file"; : > "$stderr_file"; fi
   printf '%s' "$rc"
 }
@@ -478,20 +486,20 @@ cron_run_common() {
   if [[ "$rc" == 124 || "$rc" == 137 || "$rc" == 143 ]]; then status=TIMEOUT
   elif [[ "$rc" == 0 ]]; then status=SUCCESS
   else status=FAILED; fi
-  if [[ "$scheduled" != yes ]]; then cron_log_run "$id" "$status" "$rc" "$start" "$end" "$stdout_file" "$stderr_file"; fi
-  printf '%s\n' "$status"
   if [[ "$scheduled" != yes ]]; then
-    update_record_value "$record" LAST_RUN "$end"
-    update_record_value "$record" LAST_EXIT_CODE "$rc"
-    update_record_value "$record" LAST_STATUS "$status"
-    chmod 0644 "$record" 2>/dev/null || true
-    [[ "$SERVERCTL_TEST_MODE" == 1 ]] || chown root:root "$record" 2>/dev/null || true
-    audit_event CRON_RUN "$status" "cron_id=$id exit_code=$rc"
+    cron_log_run "$id" "$status" "$rc" "$start" "$end" "$stdout_file" "$stderr_file"
+    printf '%s\n' "$status"
   else
-    printf 'Exit Code: %s\n' "$rc"
+    printf '\n=== CRON RUN %s ===\nStart Time: %s\nEnd Time: %s\nStatus: %s\nExit Code: %s\n' "$id" "$start" "$end" "$status" "$rc"
     printf 'Output:\n'; cat -- "$stdout_file"
     printf 'Error:\n'; cat -- "$stderr_file"
   fi
+  update_record_value "$record" LAST_RUN "$end"
+  update_record_value "$record" LAST_EXIT_CODE "$rc"
+  update_record_value "$record" LAST_STATUS "$status"
+  chmod 0644 "$record" 2>/dev/null || true
+  [[ "$SERVERCTL_TEST_MODE" == 1 ]] || chown root:root "$record" 2>/dev/null || true
+  audit_event CRON_RUN "$status" "cron_id=$id exit_code=$rc scheduled=$scheduled"
   rm -rf -- "$tempdir"
   cron_lock_release
   [[ "$rc" == 0 ]] && return 0
@@ -582,10 +590,19 @@ get_cron_logs() {
 }
 
 cron_service_name() {
+  local unit_out
   [[ -n "${CRON_SERVICE_OVERRIDE:-}" ]] && { printf '%s' "$CRON_SERVICE_OVERRIDE"; return; }
-  if service_is_active cron || { [[ "$SERVERCTL_TEST_MODE" != 1 ]] && systemctl list-unit-files cron.service 2>/dev/null | grep -q '^cron.service'; }; then printf cron
-  elif service_is_active crond || { [[ "$SERVERCTL_TEST_MODE" != 1 ]] && systemctl list-unit-files crond.service 2>/dev/null | grep -q '^crond.service'; }; then printf crond
-  else printf ''; fi
+  if service_is_active cron; then printf cron; return; fi
+  if [[ "$SERVERCTL_TEST_MODE" != 1 ]]; then
+    unit_out=$(systemctl list-unit-files cron.service 2>/dev/null || true)
+    if grep -q '^cron.service' <<< "$unit_out"; then printf cron; return; fi
+  fi
+  if service_is_active crond; then printf crond; return; fi
+  if [[ "$SERVERCTL_TEST_MODE" != 1 ]]; then
+    unit_out=$(systemctl list-unit-files crond.service 2>/dev/null || true)
+    if grep -q '^crond.service' <<< "$unit_out"; then printf crond; return; fi
+  fi
+  printf ''
 }
 
 get_cron_status() {
@@ -610,7 +627,7 @@ cron_add_job_locked() {
   id=$(cron_next_id); record=$(cron_record_path "$id")
   mkdir -p -- "$(cron_jobs_dir)"
   cron_write_record "$record" "$id" "$user" "$schedule" "$command" "$description" "$enabled" "$type" "$website"
-  cron_prepare_job_files "$id" "$user"; cron_render_all; cron_reload_service
+  cron_prepare_job_files "$id" "$user"; cron_render_all
   audit_event CRON_CREATE SUCCESS "cron_id=$id type=$type user=$user"
   printf 'Cron job created: %s\n' "$id"
 }
@@ -634,7 +651,7 @@ cron_update_job_locked() {
   record=$(cron_record_path "$id")
   cron_write_record "$record" "$id" "$user" "$schedule" "$command" "$description" "$enabled" "$type" "$website" \
     "$(record_get "$record" CREATED_AT || true)" "$(record_get "$record" LAST_RUN || true)" "$(record_get "$record" LAST_EXIT_CODE || printf -- -)" "$(record_get "$record" LAST_STATUS || printf NEVER)"
-  cron_prepare_job_files "$id" "$user"; cron_render_all; cron_reload_service
+  cron_prepare_job_files "$id" "$user"; cron_render_all
   audit_event CRON_UPDATE SUCCESS "cron_id=$id"
   printf 'Cron job updated: %s\n' "$id"
 }
@@ -661,7 +678,7 @@ update_cron_job() {
 cron_set_enabled_locked() {
   local id=$1 enabled=$2 record user schedule command description type website
   record=$(cron_record_path "$id"); user=$(record_get "$record" USER); schedule=$(record_get "$record" SCHEDULE); command=$(record_get "$record" COMMAND); description=$(record_get "$record" DESCRIPTION || true); type=$(record_get "$record" TYPE); website=$(record_get "$record" WEBSITE || true)
-  update_record_value "$record" ENABLED "$enabled"; update_record_value "$record" UPDATED_AT "$(timestamp)"; chmod 0644 "$record" 2>/dev/null || true; [[ "$SERVERCTL_TEST_MODE" == 1 ]] || chown root:root "$record" 2>/dev/null || true; cron_render_all; cron_reload_service
+  update_record_value "$record" ENABLED "$enabled"; update_record_value "$record" UPDATED_AT "$(timestamp)"; chmod 0644 "$record" 2>/dev/null || true; [[ "$SERVERCTL_TEST_MODE" == 1 ]] || chown root:root "$record" 2>/dev/null || true; cron_render_all
   audit_event "$([[ "$enabled" == yes ]] && printf CRON_ENABLE || printf CRON_DISABLE)" SUCCESS "cron_id=$id"
   printf 'Cron job %s: %s\n' "$([[ "$enabled" == yes ]] && printf enabled || printf disabled)" "$id"
 }
@@ -675,19 +692,52 @@ disable_cron_job() {
 }
 
 cron_delete_job_locked() {
-  local id=$1 record; record=$(cron_record_path "$id"); rm -f -- "$record" "$(cron_config_dir)/serverctl-cron-$id"; cron_render_all; cron_reload_service; rm -f -- "$(cron_log_path "$id")" "$(cron_lock_path "$id")"; audit_event CRON_DELETE SUCCESS "cron_id=$id"; printf 'Cron job deleted: %s\n' "$id"
+  local id=$1 record; record=$(cron_record_path "$id"); rm -f -- "$record" "$(cron_config_dir)/serverctl-cron-$id"; cron_render_all; rm -f -- "$(cron_log_path "$id")" "$(cron_lock_path "$id")"; audit_event CRON_DELETE SUCCESS "cron_id=$id"; printf 'Cron job deleted: %s\n' "$id"
+}
+
+cron_delete_website_jobs_locked() {
+  local domain=${1,,} record id removed=0
+  while IFS= read -r record; do
+    [[ -f "$record" ]] || continue
+    if [[ "$(record_get "$record" TYPE || true)" == website && "$(record_get "$record" WEBSITE || true)" == "$domain" ]]; then
+      id=$(record_get "$record" ID || true)
+      rm -f -- "$record" "$(cron_config_dir)/serverctl-cron-$id" "$(cron_log_path "$id")" "$(cron_lock_path "$id")"
+      removed=$((removed + 1))
+    fi
+  done < <(cron_job_files)
+  if ((removed > 0)); then
+    cron_render_all
+    audit_event CRON_WEBSITE_CLEANUP SUCCESS "domain=$domain removed=$removed"
+  fi
+}
+
+cron_delete_website_jobs() {
+  local domain=${1,,}
+  with_lock cron-config cron_delete_website_jobs_locked "$domain"
 }
 
 delete_cron_job() {
   local id=${1:-} record; cron_valid_id "$id" || die 'Invalid Cron job ID.' "$EXIT_VALIDATION"; record=$(cron_record_path "$id"); [[ -f "$record" ]] || die 'Cron job not found.' "$EXIT_VALIDATION"; require_root; confirm 'WARNING: This cron job will be permanently removed. Delete?' || die 'Cancelled.' "$EXIT_GENERAL"; cron_backup_configuration; with_lock cron-config cron_delete_job_locked "$id"
 }
 
+cron_script_within_docroot() {
+  local docroot=$1 script_path=$2 resolved_docroot resolved_script
+  [[ "$SERVERCTL_TEST_MODE" == 1 ]] && return 0
+  [[ -f "$script_path" ]] || return 1
+  if has_command realpath; then
+    resolved_docroot=$(realpath -e -- "$docroot" 2>/dev/null) || return 1
+    resolved_script=$(realpath -e -- "$script_path" 2>/dev/null) || return 1
+    [[ "$resolved_script" == "$resolved_docroot/"* ]] || return 1
+  fi
+  return 0
+}
+
 cron_build_website_command() {
-  local website=$1 script=$2 record docroot php_version php_path script_path website_user
+  local website=${1,,} script=$2 record docroot php_version php_path script_path website_user
   validate_site_name "$website" || return 1; record=$(website_record_path "$website"); [[ -f "$record" ]] || return 1
   [[ "$script" =~ ^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$ && "$script" != *'..'* ]] || return 1
   docroot=$(record_get "$record" DOCUMENT_ROOT || printf '%s/%s/public' "$WEB_ROOT" "$website"); [[ "$docroot" == "$WEB_ROOT/"* && "$docroot" != *'..'* ]] || return 1
-  script_path="$docroot/$script"; [[ "$SERVERCTL_TEST_MODE" == 1 || -f "$script_path" ]] || return 1
+  script_path="$docroot/$script"; cron_script_within_docroot "$docroot" "$script_path" || return 1
   php_version=$(record_get "$record" PHP_VERSION || printf '%s' "$DEFAULT_PHP_VERSION"); php_path="/usr/bin/php$php_version"
   [[ "$SERVERCTL_TEST_MODE" == 1 || -x "$php_path" ]] || php_path=/usr/bin/php
   [[ "$SERVERCTL_TEST_MODE" == 1 || -x "$php_path" ]] || return 1
@@ -697,7 +747,7 @@ cron_build_website_command() {
 }
 
 cron_validate_website_command() {
-  local command=$1 website=$2 record docroot expected user
+  local command=$1 website=${2,,} record docroot expected user
   local -a command_parts
   validate_site_name "$website" || return 1
   record=$(website_record_path "$website"); [[ -f "$record" ]] || return 1
@@ -707,20 +757,20 @@ cron_validate_website_command() {
   command_parts=("${CRON_COMMAND_PARTS[@]}")
   ((${#command_parts[@]} >= 2)) || return 1
   [[ "${command_parts[1]}" == "$expected"* && "${command_parts[1]}" != *'..'* ]] || return 1
-  [[ "$SERVERCTL_TEST_MODE" == 1 || -f "${command_parts[1]}" ]] || return 1
+  cron_script_within_docroot "$docroot" "${command_parts[1]}" || return 1
   user=$(record_get "$record" USER || printf www-data)
   [[ "$user" != root ]] || return 1
 }
 
 add_cron_website_job() {
-  local website=$1 schedule=$2 script=$3 description=${4:-} enabled=${5:-yes} command user
+  local website=${1,,} schedule=$2 script=$3 description=${4:-} enabled=${5:-yes} command user
   command=$(cron_build_website_command "$website" "$script") || die 'Invalid website Cron configuration or script.' "$EXIT_VALIDATION"
   user=$(record_get "$(website_record_path "$website")" USER || printf www-data)
   add_cron_job "$user" "$schedule" "$command" "$description" "$enabled" website "$website"
 }
 
 update_cron_website_job() {
-  local id=$1 website=$2 schedule=$3 script=$4 description=${5:-} enabled=${6:-yes} record command user
+  local id=$1 website=${2,,} schedule=$3 script=$4 description=${5:-} enabled=${6:-yes} record command user
   cron_valid_id "$id" || die 'Invalid Cron job ID.' "$EXIT_VALIDATION"; record=$(cron_record_path "$id"); [[ -f "$record" && "$(record_get "$record" TYPE)" == website ]] || die 'Website Cron job not found.' "$EXIT_VALIDATION"
   command=$(cron_build_website_command "$website" "$script") || die 'Invalid website Cron configuration or script.' "$EXIT_VALIDATION"; user=$(record_get "$(website_record_path "$website")" USER || printf www-data)
   update_cron_job "$id" "$user" "$schedule" "$command" "$description" "$enabled" website "$website"
@@ -793,7 +843,22 @@ cmd_cron() {
     website)
       local website_sub=${1:-}; shift || true
       case "$website_sub" in
-        add) (($# >= 1)) || die 'cron website add requires a domain.' "$EXIT_INVALID_ARGUMENT"; local domain=$1 schedule='' script='' description='' enabled=yes; shift; while (($#)); do case "$1" in --schedule) schedule=$2; shift 2;; --script) script=$2; shift 2;; --description) description=$2; shift 2;; --disabled) enabled=no; shift;; --enabled) enabled=yes; shift;; *) die "Unknown website cron argument: $1" "$EXIT_INVALID_ARGUMENT";; esac; done; [[ -n "$schedule" && -n "$script" ]] || die 'Website Cron requires --schedule and --script.' "$EXIT_INVALID_ARGUMENT"; require_root; add_cron_website_job "$domain" "$schedule" "$script" "$description" "$enabled";;
+        add)
+          (($# >= 1)) || die 'cron website add requires a domain.' "$EXIT_INVALID_ARGUMENT"
+          local domain=${1,,} schedule='' script='' description='' enabled=yes; shift
+          while (($#)); do
+            case "$1" in
+              --schedule) (($# >= 2)) || die '--schedule requires a value.' "$EXIT_INVALID_ARGUMENT"; schedule=$2; shift 2;;
+              --script) (($# >= 2)) || die '--script requires a value.' "$EXIT_INVALID_ARGUMENT"; script=$2; shift 2;;
+              --description) (($# >= 2)) || die '--description requires a value.' "$EXIT_INVALID_ARGUMENT"; description=$2; shift 2;;
+              --disabled) enabled=no; shift;;
+              --enabled) enabled=yes; shift;;
+              *) die "Unknown website cron argument: $1" "$EXIT_INVALID_ARGUMENT";;
+            esac
+          done
+          [[ -n "$schedule" && -n "$script" ]] || die 'Website Cron requires --schedule and --script.' "$EXIT_INVALID_ARGUMENT"
+          require_root; add_cron_website_job "$domain" "$schedule" "$script" "$description" "$enabled"
+          ;;
         list) require_root; get_cron_jobs;;
         *) die 'Usage: serverctl cron website <add|list>.' "$EXIT_INVALID_ARGUMENT";;
       esac;;
@@ -803,6 +868,12 @@ cmd_cron() {
   esac
 }
 
+cron_restore_configuration_locked() {
+  local name=$1 source=$2
+  mkdir -p -- "$(cron_jobs_dir)"; find "$(cron_jobs_dir)" -maxdepth 1 -type f -name '[1-9]*.conf' -delete
+  cp -a -- "$source/jobs/." "$(cron_jobs_dir)/"; cron_render_all; audit_event CRON_RESTORE SUCCESS "backup=$name"; ok 'Cron configuration restored and verified.'
+}
+
 cron_restore_configuration() {
   local name=${1:-} source record
   safe_basename "$name" || die 'Invalid Cron backup name.' "$EXIT_VALIDATION"
@@ -810,6 +881,5 @@ cron_restore_configuration() {
   confirm 'Restore Cron configuration? Existing Cron jobs will be replaced.' || die 'Cancelled.' "$EXIT_GENERAL"
   cron_backup_configuration
   while IFS= read -r record; do cron_validate_record "$record" || die 'Cron backup validation failed.' "$EXIT_VALIDATION"; done < <(find "$source/jobs" -maxdepth 1 -type f -name '[1-9]*.conf' -print)
-  mkdir -p -- "$(cron_jobs_dir)"; find "$(cron_jobs_dir)" -maxdepth 1 -type f -name '[1-9]*.conf' -delete
-  cp -a -- "$source/jobs/." "$(cron_jobs_dir)/"; cron_render_all; cron_reload_service; audit_event CRON_RESTORE SUCCESS "backup=$name"; ok 'Cron configuration restored and verified.'
+  with_lock cron-config cron_restore_configuration_locked "$name" "$source"
 }

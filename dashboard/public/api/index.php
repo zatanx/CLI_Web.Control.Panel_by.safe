@@ -4,7 +4,8 @@ declare(strict_types=1);
 require_once dirname(__DIR__, 2) . '/app/functions.php';
 
 dashboard_security_headers();
-dashboard_require_login(true);
+$is_passive_poll = $_SERVER['REQUEST_METHOD'] === 'GET' && (string) ($_GET['passive'] ?? '') === '1';
+dashboard_require_login(true, !$is_passive_poll);
 
 $resource = (string) ($_GET['resource'] ?? 'snapshot');
 
@@ -81,20 +82,26 @@ if ($requires_confirmation && (string) ($_POST['confirmed'] ?? '') !== '1') {
 }
 
 $arguments = match ($action) {
-    'bot-protection-set' => [$action, $provider, $site_key, '--secret', $secret],
+    'bot-protection-set' => [$action, $provider, $site_key, '--secret-stdin'],
     'cron-add-website' => [$action, $website, $schedule, $script, $description, $enabled],
     'cron-edit-website' => [$action, $target, $website, $schedule, $script, $description, $enabled],
     default => ($target === '' ? [$action] : [$action, $target]),
 };
+$stdin_input = $action === 'bot-protection-set' ? $secret : null;
+$audit_target = match ($action) {
+    'bot-protection-set' => $provider,
+    'cron-add-website' => $website,
+    default => $target,
+};
 try {
-    $result = dashboard_command('action', $arguments, true);
+    $result = dashboard_command('action', $arguments, true, $stdin_input);
     $success = $result['code'] === 0;
-    dashboard_audit($action, $success ? 'SUCCESS' : 'FAILED', $target);
+    dashboard_audit($action, $success ? 'SUCCESS' : 'FAILED', $audit_target);
     if (!$success) {
         dashboard_json_response(['status' => 'error', 'message' => 'The requested action failed.', 'output' => trim($result['stderr'])], 422);
     }
     dashboard_json_response(['status' => 'success', 'message' => 'Action completed.', 'output' => trim($result['stdout'])]);
 } catch (Throwable $exception) {
-    dashboard_audit($action, 'REJECTED', $target);
+    dashboard_audit($action, 'REJECTED', $audit_target);
     dashboard_json_response(['status' => 'error', 'message' => $exception->getMessage()], 422);
 }

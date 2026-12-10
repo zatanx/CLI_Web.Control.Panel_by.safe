@@ -63,10 +63,14 @@ function dashboard_audit(string $action, string $result, string $target = ''): v
 {
     $target = preg_replace('/[\r\n\t]+/', ' ', $target) ?? '';
     $target = substr($target, 0, 200);
+    $actor = isset($_SESSION['user']) && is_string($_SESSION['user']) && $_SESSION['user'] !== ''
+        ? $_SESSION['user']
+        : 'anonymous';
+    $actor = substr(preg_replace('/[\r\n\t]+/', ' ', $actor) ?? 'anonymous', 0, 64);
     $line = sprintf(
         "%s\t%s\t%s\t%s\t%s\n",
         date('c'),
-        (string) (dashboard_config('DASHBOARD_USER', 'unknown')),
+        $actor,
         dashboard_client_ip(),
         substr(preg_replace('/[\r\n\t]+/', ' ', $action) ?? '', 0, 100),
         substr(preg_replace('/[\r\n\t]+/', ' ', $result) ?? '', 0, 40) . ($target !== '' ? "\t$target" : '')

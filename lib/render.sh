@@ -20,7 +20,8 @@ prepare_php_socket_dir() {
 }
 
 render_php_pool() {
-  local domain=$1 version=$2 user=$3 destination
+  local domain=$1 version=$2 user=$3 ssl=${4:-no} destination cookie_secure=off
+  [[ "$ssl" == yes ]] && cookie_secure=on
   destination="$(php_pool_dir "$version")/$domain.conf"
   atomic_write "$destination" 0640 root root <<EOF
 ; Managed by serverctl. Manual changes may be overwritten.
@@ -42,7 +43,7 @@ php_admin_flag[log_errors] = on
 php_admin_flag[expose_php] = off
 php_admin_flag[allow_url_include] = off
 php_admin_flag[session.cookie_httponly] = on
-php_admin_flag[session.cookie_secure] = on
+php_admin_flag[session.cookie_secure] = $cookie_secure
 php_admin_flag[session.use_strict_mode] = on
 php_admin_value[error_log] = $WEB_ROOT/$domain/logs/php-error.log
 php_admin_value[open_basedir] = $WEB_ROOT/$domain:/tmp:/usr/share/php
@@ -57,7 +58,13 @@ render_nginx_site() {
   if [[ -z "$document_root" ]]; then
     document_root=$(record_get "$(website_record_path "$domain")" DOCUMENT_ROOT 2>/dev/null || printf '%s/%s/public' "$WEB_ROOT" "$domain")
   fi
-  if [[ "$static_cache" == on ]]; then static_block='    location ~* \.(jpg|jpeg|png|gif|svg|css|js|woff2)$ { expires 7d; add_header Cache-Control "public, immutable"; }'; fi
+  if [[ "$static_cache" == on ]]; then
+    if [[ "$ssl" == yes ]]; then
+      static_block='    location ~* \.(jpg|jpeg|png|gif|svg|css|js|woff2)$ { expires 7d; add_header Cache-Control "public, immutable"; add_header X-Content-Type-Options "nosniff" always; add_header X-Frame-Options "SAMEORIGIN" always; add_header Referrer-Policy "strict-origin-when-cross-origin" always; add_header Strict-Transport-Security "max-age=31536000" always; }'
+    else
+      static_block='    location ~* \.(jpg|jpeg|png|gif|svg|css|js|woff2)$ { expires 7d; add_header Cache-Control "public, immutable"; add_header X-Content-Type-Options "nosniff" always; add_header X-Frame-Options "SAMEORIGIN" always; add_header Referrer-Policy "strict-origin-when-cross-origin" always; }'
+    fi
+  fi
   cert_root="$(root_path /etc/letsencrypt/live)/$domain"
   access_file=$(nginx_access_path "$domain")
   if [[ "$ssl" == yes ]]; then

@@ -8,7 +8,7 @@ CDPATH=; export CDPATH
 REAL_SELF=$(readlink -f -- "${BASH_SOURCE[0]}")
 SELF_DIR="$(cd -- "$(dirname -- "$REAL_SELF")" && pwd -P)"
 if [[ "$REAL_SELF" == /opt/serverctl/bin/serverctl ]]; then
-  unset SERVERCTL_LIB_DIR SERVERCTL_ROOT SERVERCTL_TEST_MODE SERVERCTL_CONFIG_FILE SERVERCTL_ASSUME_YES
+  unset SERVERCTL_LIB_DIR SERVERCTL_ROOT SERVERCTL_TEST_MODE SERVERCTL_CONFIG_FILE SERVERCTL_ASSUME_YES SERVERCTL_SOURCE_DIR CRON_EXECUTABLE CRON_SERVICE_OVERRIDE UPDATE_HISTORY_FILE CRON_TIMEOUT_SECONDS CRON_OUTPUT_LIMIT_BYTES
 fi
 if [[ -n "${SERVERCTL_LIB_DIR:-}" ]]; then
   LIB_DIR="$SERVERCTL_LIB_DIR"
@@ -71,7 +71,7 @@ Commands:
   version                              Show serverctl version
   dashboard status|snapshot|websites|backups
   dashboard cron|cron-status|cron-logs
-  dashboard bot-protection status|set PROVIDER SITE_KEY --secret SECRET
+  dashboard bot-protection status|set PROVIDER SITE_KEY <--secret SECRET|--secret-stdin>
   dashboard logs TYPE [LINES] [SEARCH]
   dashboard action ACTION [TARGET]
   cron list|add|edit|enable|disable|run|delete|logs|validate|status|refresh|system|website

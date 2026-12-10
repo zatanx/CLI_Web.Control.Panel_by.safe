@@ -8,17 +8,19 @@ and the existing server-manager functions.
 ## Install and enable
 
 `install.sh` installs the Dashboard source under `/opt/serverctl/dashboard`,
-but does not expose it until an HTTPS certificate exists and an administrator
-enables it:
+but does not expose it until an administrator enables it. All Dashboard
+deployments listen on port `8088`; public domains require an existing HTTPS
+certificate, while `localhost` and LAN/private IP addresses use HTTP:
 
 ```text
 sudo serverctl dashboard status
-sudo serverctl dashboard install dashboard.example.com
+sudo serverctl dashboard install example.com
 ```
 
 The install command asks for a password, stores only a `password_hash()` value
-in `/etc/serverctl/dashboard.conf`, creates a separate Nginx site, validates
-`nginx -t`, and reloads Nginx. The site redirects HTTP to HTTPS.
+in `/etc/serverctl/dashboard.conf`, creates a separate Nginx site on port `8088`,
+validates `nginx -t`, and reloads Nginx. Public domain deployments enforce HTTPS
+and reject mismatched `Host` headers.
 
 The PHP-FPM Dashboard can call only these sudo-approved operations:
 
@@ -61,6 +63,7 @@ a 300-second timeout, bounded output, audit records, and rotated logs under
 sudo serverctl dashboard uninstall
 ```
 
-This removes only the Dashboard files, its configuration, state, and Nginx
-site. It does not remove Nginx, PHP-FPM, MariaDB, websites, SSL certificates,
-Firewall, or Fail2Ban.
+This disables the Dashboard and removes its configuration, runtime state, and
+Nginx site while keeping the installed source files under
+`/opt/serverctl/dashboard` so it can be re-enabled later. It does not remove
+Nginx, PHP-FPM, MariaDB, websites, SSL certificates, or the Firewall.

@@ -26,7 +26,7 @@ function dashboard_bot_enabled(): bool
 
 function dashboard_bot_login_enabled(): bool
 {
-    return dashboard_bot_enabled() && !dashboard_request_is_local_host();
+    return dashboard_bot_enabled() && !dashboard_is_local_mode();
 }
 
 function dashboard_bot_verify_request(string $endpoint, array $payload): ?array

@@ -31,12 +31,16 @@ backup_create() {
       *) die "Unknown backup create argument: $1" "$EXIT_INVALID_ARGUMENT" ;;
     esac
   done
+  if ((encrypt)); then
+    has_command gpg || die "GnuPG is required for AES-256 backup encryption." "$EXIT_SYSTEM"
+    [[ -t 0 ]] || die "Encryption requires an interactive terminal so the passphrase is never exposed as an argument." "$EXIT_PERMISSION"
+  fi
   case "$kind" in all) backup_create_all ;; website) backup_create_website "$target" ;; database) backup_create_database "$target" ;; *) die "Use --all, --website DOMAIN, or --database NAME." "$EXIT_INVALID_ARGUMENT" ;; esac
   if ((encrypt)); then backup_encrypt "$(basename "$LAST_BACKUP")"; fi
 }
 
 backup_create_website() {
-  local domain=$1 archive manifest stage
+  local domain=${1,,} archive manifest stage
   validate_site_name "$domain" || die "Invalid domain or IP address." "$EXIT_VALIDATION"
   website_exists "$domain" || die "Website not found." "$EXIT_VALIDATION"
   archive="$BACKUP_DIR/serverctl-website-$domain-$(backup_timestamp).tar.gz"
@@ -66,7 +70,12 @@ backup_create_database() {
   fi
   archive="$BACKUP_DIR/serverctl-database-$database-$(backup_timestamp).tar.gz"
   stage=$(mktemp -d "$BACKUP_DIR/.stage.XXXXXX")
-  if [[ "$SERVERCTL_TEST_MODE" == 1 ]]; then printf '%s\n' '-- test dump' > "$stage/database.sql"; else mariadb-dump --single-transaction --routines --triggers -- "$database" > "$stage/database.sql"; fi
+  if [[ "$SERVERCTL_TEST_MODE" == 1 ]]; then
+    printf '%s\n' '-- test dump' > "$stage/database.sql"
+  elif ! mariadb-dump --single-transaction --routines --triggers -- "$database" > "$stage/database.sql"; then
+    rm -rf -- "$stage"
+    die "Database dump failed for $database." "$EXIT_SYSTEM"
+  fi
   cp -a -- "$(database_record_path "$database")" "$stage/record.conf"
   finalize_backup "$stage" "$archive"
   LAST_BACKUP=$archive
@@ -91,7 +100,14 @@ backup_create_all() {
     [[ -d "$WEB_ROOT/$domain" ]] || { rm -rf -- "$stage"; die "Registered website files are missing: $domain" "$EXIT_SYSTEM"; }
     cp -a -- "$WEB_ROOT/$domain" "$stage/websites/"
   done
-  for file in "$STATE_DIR"/databases/*.conf; do database=$(record_get "$file" DATABASE); if [[ "$SERVERCTL_TEST_MODE" == 1 ]]; then printf '%s\n' '-- test dump' > "$stage/databases/$database.sql"; else mariadb-dump --single-transaction --routines --triggers -- "$database" > "$stage/databases/$database.sql"; fi; done
+  for file in "$STATE_DIR"/databases/*.conf; do
+    database=$(record_get "$file" DATABASE)
+    if [[ "$SERVERCTL_TEST_MODE" == 1 ]]; then
+      printf '%s\n' '-- test dump' > "$stage/databases/$database.sql"
+    elif ! mariadb-dump --single-transaction --routines --triggers -- "$database" > "$stage/databases/$database.sql"; then
+      shopt -u nullglob; rm -rf -- "$stage"; die "Database dump failed for $database." "$EXIT_SYSTEM"
+    fi
+  done
   shopt -u nullglob
   finalize_backup "$stage" "$archive"
   LAST_BACKUP=$archive
@@ -101,7 +117,7 @@ backup_create_all() {
 
 create_manifest() {
   local directory=$1
-  (cd "$directory" && find . -type f ! -name SHA256SUMS -print0 | sort -z | xargs -0 sha256sum > SHA256SUMS)
+  (cd "$directory" && find . -type f ! -name SHA256SUMS -print0 | sort -z | xargs -0 -r sha256sum > SHA256SUMS)
 }
 
 finalize_backup() {
@@ -136,36 +152,64 @@ backup_verify() {
   local name=${1:-}; [[ -n "$name" ]] || die "Backup filename is required." "$EXIT_INVALID_ARGUMENT"
   (($# == 1)) || die "backup verify accepts exactly one filename." "$EXIT_INVALID_ARGUMENT"
   resolve_backup "$name" >/dev/null
-  local temporary; temporary=$(mktemp -d "$BACKUP_DIR/.verify.XXXXXX")
-  extract_verified_backup "$name" "$temporary"
+  local temporary allow_symlinks=no
+  [[ "$name" == serverctl-all-* ]] && allow_symlinks=yes
+  temporary=$(mktemp -d "$BACKUP_DIR/.verify.XXXXXX")
+  extract_verified_backup "$name" "$temporary" "$allow_symlinks"
   rm -rf -- "$temporary"; ok "Backup verified: $name"
 }
 
 extract_verified_backup() {
-  local name=$1 destination=$2 archive plain cleanup=0
+  local name=$1 destination=$2 allow_symlinks=${3:-no} archive plain cleanup=0
   [[ "$destination" == "$BACKUP_DIR/".* ]] || die "Unsafe extraction directory." "$EXIT_VALIDATION"
   archive=$(resolve_backup "$name"); plain=$archive
   if [[ "$archive" == *.gpg ]]; then
-    has_command gpg || die "GnuPG is required for encrypted backups." "$EXIT_SYSTEM"
+    has_command gpg || { rm -rf -- "$destination"; die "GnuPG is required for encrypted backups." "$EXIT_SYSTEM"; }
+    [[ -t 0 ]] || { rm -rf -- "$destination"; die "Decrypting an encrypted backup requires an interactive terminal." "$EXIT_PERMISSION"; }
     plain=$(mktemp "$BACKUP_DIR/.decrypt.XXXXXX.tar.gz"); chmod 0600 "$plain"; cleanup=1
     if ! gpg --quiet --output "$plain" --decrypt "$archive"; then rm -f -- "$plain"; rm -rf -- "$destination"; die "Backup decryption failed." "$EXIT_VALIDATION"; fi
   fi
-  safe_archive_members "$plain" || { ((cleanup)) && rm -f -- "$plain"; rm -rf -- "$destination"; die "Archive contains an unsafe path." "$EXIT_VALIDATION"; }
+  safe_archive_members "$plain" "$allow_symlinks" || { ((cleanup)) && rm -f -- "$plain"; rm -rf -- "$destination"; die "Archive contains an unsafe path or file type." "$EXIT_VALIDATION"; }
   tar -tzf "$plain" >/dev/null || { ((cleanup)) && rm -f -- "$plain"; rm -rf -- "$destination"; die "Archive integrity check failed." "$EXIT_VALIDATION"; }
-  tar --no-same-owner --no-same-permissions -xzf "$plain" -C "$destination"
+  if ! tar --no-same-owner --no-same-permissions -xzf "$plain" -C "$destination"; then
+    ((cleanup)) && rm -f -- "$plain"; rm -rf -- "$destination"; die "Backup extraction failed." "$EXIT_SYSTEM"
+  fi
   ((cleanup)) && rm -f -- "$plain"
+  [[ -f "$destination/SHA256SUMS" && ! -L "$destination/SHA256SUMS" ]] || { rm -rf -- "$destination"; die "Backup checksum manifest is missing." "$EXIT_VALIDATION"; }
+  if ! validate_backup_manifest "$destination"; then
+    rm -rf -- "$destination"; die "Backup checksum manifest validation failed." "$EXIT_VALIDATION"
+  fi
   (cd "$destination" && sha256sum -c SHA256SUMS >/dev/null) || { rm -rf -- "$destination"; die "File checksum verification failed." "$EXIT_VALIDATION"; }
 }
 
+validate_backup_manifest() {
+  local destination=$1 line relpath
+  while IFS= read -r line; do
+    [[ -n "$line" ]] || continue
+    [[ "$line" =~ ^[0-9a-f]{64}[[:space:]][[:space:]\*](.+)$ ]] || return 1
+    relpath=${BASH_REMATCH[1]}
+    [[ "$relpath" != /* && "$relpath" != .. && "$relpath" != ../* && "$relpath" != *'/../'* && "$relpath" != *'/..' ]] || return 1
+  done < "$destination/SHA256SUMS"
+  local actual_list manifest_list
+  actual_list=$(cd "$destination" && find . -type f ! -name SHA256SUMS | sort)
+  manifest_list=$(sed -E 's/^[0-9a-f]{64} [ \*]//' "$destination/SHA256SUMS" | sort)
+  [[ "$actual_list" == "$manifest_list" ]]
+}
+
 safe_archive_members() {
-  local archive=$1 member listing
+  local archive=$1 allow_symlinks=${2:-no} member listing
   listing=$(tar -tzf "$archive") || return 1
   while IFS= read -r member; do
-    [[ "$member" != /* && "$member" != ../* && "$member" != *'/../'* && "$member" != *'/..' ]] || return 1
+    [[ "$member" != /* && "$member" != .. && "$member" != ../* && "$member" != *'/../'* && "$member" != *'/..' ]] || return 1
   done <<< "$listing"
-  # Symlinks are preserved by full configuration backups. Reject hard links,
-  # devices, sockets, and FIFOs before root extracts an imported archive.
-  tar -tvzf "$archive" | awk '{type=substr($1,1,1); if (type != "-" && type != "d" && type != "l") exit 1}'
+  # Reject hard links, devices, sockets, and FIFOs before root extracts an
+  # archive. Symlinks are rejected for website/database restores to prevent
+  # symlink-following during root chown/chmod.
+  if [[ "$allow_symlinks" == yes ]]; then
+    tar -tvzf "$archive" | awk '{type=substr($1,1,1); if (type != "-" && type != "d" && type != "l") exit 1}'
+  else
+    tar -tvzf "$archive" | awk '{type=substr($1,1,1); if (type != "-" && type != "d") exit 1}'
+  fi
 }
 
 backup_encrypt() {
@@ -188,12 +232,14 @@ backup_restore() {
   local name=${1:-}; [[ -n "$name" ]] || die "Backup filename is required." "$EXIT_INVALID_ARGUMENT"
   (($# == 1)) || die "backup restore accepts exactly one filename." "$EXIT_INVALID_ARGUMENT"
   local stage; resolve_backup "$name" >/dev/null
+  [[ "$name" != serverctl-all-* ]] || die "Full restore is intentionally not automatic. Restore components from the verified archive during a maintenance window." "$EXIT_INVALID_ARGUMENT"
   confirm "Restore $name? Existing data may be replaced." "$name" || die "Cancelled." "$EXIT_GENERAL"
-  stage=$(mktemp -d "$BACKUP_DIR/.restore.XXXXXX"); extract_verified_backup "$name" "$stage"
+  stage=$(mktemp -d "$BACKUP_DIR/.restore.XXXXXX")
+  extract_verified_backup "$name" "$stage" no
   if [[ -f "$stage/database.sql" && -f "$stage/record.conf" ]]; then
-    restore_database_stage "$stage"
+    restore_database_stage "$stage" || { rm -rf -- "$stage"; return "$EXIT_SYSTEM"; }
   elif [[ -f "$stage/config/record.conf" ]]; then
-    restore_website_stage "$stage"
+    restore_website_stage "$stage" || { rm -rf -- "$stage"; return "$EXIT_SYSTEM"; }
   else
     rm -rf -- "$stage"; die "Full restore is intentionally not automatic. Restore components from the verified archive during a maintenance window." "$EXIT_INVALID_ARGUMENT"
   fi
@@ -201,39 +247,53 @@ backup_restore() {
 }
 
 restore_database_stage() {
-  local stage=$1 database db_user password sql_file
-  database=$(record_get "$stage/record.conf" DATABASE); validate_db_name "$database" || die "Invalid database metadata in backup." "$EXIT_VALIDATION"
+  local stage=$1 database db_user password sql_file db_lower db_hash
+  database=$(record_get "$stage/record.conf" DATABASE); validate_db_name "$database" || { rm -rf -- "$stage"; die "Invalid database metadata in backup." "$EXIT_VALIDATION"; }
   database_exists "$database" && backup_create_database "$database"
-  db_user="u_${database,,}"; db_user=${db_user:0:32}; password=$(generate_password)
+  db_user=$(record_get "$stage/record.conf" USER || true)
+  if ! [[ "$db_user" =~ ^u_[a-z0-9_]{1,30}$ ]]; then
+    db_lower=${database,,}
+    if ((${#db_lower} <= 30)); then db_user="u_${db_lower}"
+    else
+      if has_command sha256sum; then db_hash=$(printf '%s' "$db_lower" | sha256sum | cut -c1-6); else db_hash=$(printf '%s' "$db_lower" | cksum | cut -d' ' -f1 | cut -c1-6); fi
+      db_user="u_${db_lower:0:23}_${db_hash}"
+    fi
+  fi
+  password=$(generate_password)
   sql_file=$(mktemp "$STATE_DIR/.restore-db.XXXXXX.sql"); chmod 0600 "$sql_file"
   printf "DROP DATABASE IF EXISTS \`%s\`;\nCREATE DATABASE \`%s\` CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;\nDROP USER IF EXISTS '%s'@'localhost';\nCREATE USER '%s'@'localhost' IDENTIFIED BY '%s';\nGRANT ALL PRIVILEGES ON \`%s\`.* TO '%s'@'localhost';\nFLUSH PRIVILEGES;\n" "$database" "$database" "$db_user" "$db_user" "$password" "$database" "$db_user" > "$sql_file"
-  mariadb_execute_file "$sql_file" || { rm -f -- "$sql_file"; die "Unable to recreate database." "$EXIT_SYSTEM"; }
+  mariadb_execute_file "$sql_file" || { rm -f -- "$sql_file"; rm -rf -- "$stage"; die "Unable to recreate database." "$EXIT_SYSTEM"; }
   rm -f -- "$sql_file"
-  if [[ "$SERVERCTL_TEST_MODE" != 1 ]]; then mariadb --protocol=socket "$database" < "$stage/database.sql"; fi
+  if [[ "$SERVERCTL_TEST_MODE" != 1 ]]; then mariadb --protocol=socket "$database" < "$stage/database.sql" || { rm -rf -- "$stage"; die "Failed to import SQL dump." "$EXIT_SYSTEM"; }; fi
   save_database_record "$database" "$db_user"
   ok "Database restored. Save the new credentials now; the password is not stored."
   printf 'Database: %s\nUser:     %s\nPassword: %s\nHost:     localhost\n' "$database" "$db_user" "$password"
 }
 
 restore_website_stage() {
-  local stage=$1 record domain php user site_root csp upload_limit rate_burst static_cache document_root base folder
-  record="$stage/config/record.conf"; domain=$(record_get "$record" DOMAIN); php=$(record_get "$record" PHP_VERSION); csp=$(record_get "$record" CSP || true)
+  local stage=$1 record domain php user site_root csp upload_limit rate_burst static_cache document_root base folder sftp_enabled
+  record="$stage/config/record.conf"; domain=$(record_get "$record" DOMAIN); domain=${domain,,}; php=$(record_get "$record" PHP_VERSION); csp=$(record_get "$record" CSP || true)
   upload_limit=$(record_get "$record" UPLOAD_LIMIT || printf 32m); rate_burst=$(record_get "$record" RATE_BURST || printf 40); static_cache=$(record_get "$record" STATIC_CACHE || printf off)
-  validate_site_name "$domain" || die "Invalid website metadata in backup." "$EXIT_VALIDATION"
-  validate_php_version "$php" || die "Unsupported PHP metadata in backup." "$EXIT_VALIDATION"
+  sftp_enabled=$(record_get "$record" SFTP_ENABLED || printf no); [[ "$sftp_enabled" == yes ]] || sftp_enabled=no
+  validate_site_name "$domain" || { rm -rf -- "$stage"; die "Invalid website metadata in backup." "$EXIT_VALIDATION"; }
+  validate_php_version "$php" || { rm -rf -- "$stage"; die "Unsupported PHP metadata in backup." "$EXIT_VALIDATION"; }
   validate_csp "$csp" || csp="default-src 'self'; object-src 'none'; frame-ancestors 'self'; base-uri 'self'"
   base=$(web_document_root "$domain")
   document_root=$(record_get "$record" DOCUMENT_ROOT || printf '%s' "$base")
   if [[ "$document_root" == "$base" ]]; then folder=''; elif [[ "$document_root" == "$base/"* ]]; then folder=${document_root#"$base/"}; else folder=''; fi
   validate_web_folder "$folder" || folder=''; document_root=$(web_document_root "$domain" "$folder")
   [[ "$upload_limit" =~ ^[1-9][0-9]{0,3}[kKmMgG]$ ]] || upload_limit=32m; [[ "$rate_burst" =~ ^([1-9]|[1-9][0-9]|100)$ ]] || rate_burst=40; [[ "$static_cache" == on || "$static_cache" == off ]] || static_cache=off
-  [[ -d "$stage/files/$domain" ]] || die "Website payload is missing." "$EXIT_VALIDATION"
+  [[ -d "$stage/files/$domain" && ! -L "$stage/files/$domain" ]] || { rm -rf -- "$stage"; die "Website payload is missing." "$EXIT_VALIDATION"; }
   website_exists "$domain" && backup_create_website "$domain"
   user=$(website_user "$domain"); site_root="$WEB_ROOT/$domain"; assert_safe_web_path "$site_root"
   if [[ "$SERVERCTL_TEST_MODE" != 1 ]]; then getent passwd "$user" >/dev/null || run_cmd useradd --system --home-dir "$site_root" --shell /usr/sbin/nologin --user-group "$user"; fi
   rm -rf -- "$site_root"; mkdir -p -- "$WEB_ROOT"; cp -a -- "$stage/files/$domain" "$WEB_ROOT/"
+  local check_path
+  for check_path in "$site_root" "$site_root/public" "$site_root/logs" "$site_root/tmp" "$document_root" "$site_root/logs/access.log" "$site_root/logs/error.log" "$site_root/logs/php-error.log"; do
+    [[ ! -L "$check_path" ]] || { rm -rf -- "$stage"; die "Unexpected symlink detected during restore: $check_path" "$EXIT_VALIDATION"; }
+  done
   mkdir -p -- "$site_root/public" "$site_root/logs" "$site_root/tmp" "$document_root"
-  prepare_php_socket_dir || die "Unable to prepare the PHP-FPM socket directory." "$EXIT_SYSTEM"
+  prepare_php_socket_dir || { rm -rf -- "$stage"; die "Unable to prepare the PHP-FPM socket directory." "$EXIT_SYSTEM"; }
   mkdir -p -- "$(dirname "$(nginx_access_path "$domain")")"
   if [[ -f "$stage/config/access.conf" ]] && validate_nginx_access_file "$stage/config/access.conf"; then cp -- "$stage/config/access.conf" "$(nginx_access_path "$domain")"; chmod 0644 "$(nginx_access_path "$domain")"
   else atomic_write "$(nginx_access_path "$domain")" 0644 root root <<'EOF'
@@ -243,16 +303,22 @@ EOF
   fi
   touch "$site_root/logs/access.log" "$site_root/logs/error.log" "$site_root/logs/php-error.log"
   if [[ "$SERVERCTL_TEST_MODE" != 1 ]]; then
-    chown -R "$user:$user" "$site_root"; chown "$user:www-data" "$site_root" "$site_root/public"; chown "root:$user" "$site_root/logs"
-    chown "www-data:adm" "$site_root/logs/access.log" "$site_root/logs/error.log"; chown "$user:$user" "$site_root/logs/php-error.log"
+    chown -h -R "$user:$user" "$site_root"; chown -h "$user:www-data" "$site_root" "$site_root/public"; chown -h "root:$user" "$site_root/logs"
+    chown -h "www-data:adm" "$site_root/logs/access.log" "$site_root/logs/error.log"; chown -h "$user:$user" "$site_root/logs/php-error.log"
     sftp_repair_content_permissions "$site_root/public"
     chmod 0750 "$site_root" "$site_root/logs" "$site_root/tmp"; chmod 2750 "$site_root/public"; chmod 0640 "$site_root/logs/"*.log
+    if [[ "$sftp_enabled" == yes ]]; then
+      sftp_prepare_site "$user" "$site_root" || warn "Unable to prepare SFTP permissions after restore."
+    else
+      passwd -l "$user" >/dev/null 2>&1 || true
+    fi
   fi
-  render_php_pool "$domain" "$php" "$user"; render_nginx_site "$domain" "$php" no "$csp" "$upload_limit" "$rate_burst" "$static_cache" "$(nginx_available_dir)/$domain.conf" "$document_root"
+  render_php_pool "$domain" "$php" "$user" no; render_nginx_site "$domain" "$php" no "$csp" "$upload_limit" "$rate_burst" "$static_cache" "$(nginx_available_dir)/$domain.conf" "$document_root"
   mkdir -p -- "$(nginx_enabled_dir)"; ln -sfn "$(nginx_available_dir)/$domain.conf" "$(nginx_enabled_dir)/$domain.conf"
-  reload_web_stack "$php" || die "Restored files, but generated web configuration failed validation." "$EXIT_VALIDATION"
-  save_website_record "$domain" "$php" "$user" no online no "$document_root"; update_record_value "$(website_record_path "$domain")" CSP "$csp"
+  reload_web_stack "$php" || { rm -rf -- "$stage"; die "Restored files, but generated web configuration failed validation." "$EXIT_VALIDATION"; }
+  save_website_record "$domain" "$php" "$user" no online "$sftp_enabled" "$document_root"; update_record_value "$(website_record_path "$domain")" CSP "$csp"
   update_record_value "$(website_record_path "$domain")" UPLOAD_LIMIT "$upload_limit"; update_record_value "$(website_record_path "$domain")" RATE_BURST "$rate_burst"; update_record_value "$(website_record_path "$domain")" STATIC_CACHE "$static_cache"
+  sftp_apply_config || warn "Website restored, but SSH SFTP configuration could not be reloaded."
   if is_local_site "$domain"; then warn "Local/LAN website restored over HTTP."; else warn "Website restored over HTTP. Re-enable SSL after verifying DNS and certificate state."; fi
 }
 
@@ -264,13 +330,17 @@ backup_delete() {
   rm -f -- "$archive"; ok "Backup deleted: $name"
 }
 
+backup_sync_locked() {
+  run_cmd rsync -a --partial --chmod=F600,D700 --exclude='.*' --exclude='*.partial.*' -- "$BACKUP_DIR/" "$REMOTE_BACKUP_TARGET/"
+  ok "Backups synchronized to the configured remote target."
+}
+
 backup_sync() {
   require_root
   [[ -n "$REMOTE_BACKUP_TARGET" ]] || die "REMOTE_BACKUP_TARGET is not configured." "$EXIT_VALIDATION"
   validate_remote_backup_target "$REMOTE_BACKUP_TARGET" || die "Unsafe remote backup target." "$EXIT_VALIDATION"
   has_command rsync || die "rsync is not installed." "$EXIT_SYSTEM"
-  run_cmd rsync -a --partial --chmod=F600,D700 -- "$BACKUP_DIR/" "$REMOTE_BACKUP_TARGET/"
-  ok "Backups synchronized to the configured remote target."
+  with_lock backup backup_sync_locked
 }
 
 backup_create_update_config() {
@@ -293,4 +363,4 @@ EOF
   audit_event 'system update configuration backup' SUCCESS "backup=$(basename "$directory")"; ok "Pre-update configuration backup: $directory"
 }
 
-prune_backups() { find "$BACKUP_DIR" -maxdepth 1 -type f \( -name 'serverctl-*.tar.gz' -o -name 'serverctl-*.tar.gz.gpg' \) -mtime "+$BACKUP_RETENTION" -print -delete; }
+prune_backups() { find "$BACKUP_DIR" -maxdepth 1 -type f \( -name 'serverctl-*.tar.gz' -o -name 'serverctl-*.tar.gz.gpg' -o -name 'config-ufw-*.tar.gz' \) -mtime "+$BACKUP_RETENTION" -print -delete; }

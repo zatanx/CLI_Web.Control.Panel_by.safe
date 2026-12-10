@@ -21,6 +21,7 @@
     let confirmResolve = null;
     let previousFocus = null;
     let botSettingsDirty = false;
+    let toastTimer = null;
 
     const showToast = (message, isError = false) => {
         const toast = qs('[data-toast]');
@@ -28,7 +29,8 @@
         toast.textContent = message;
         toast.style.background = isError ? '#a33243' : '#1f2f49';
         toast.classList.add('show');
-        window.setTimeout(() => toast.classList.remove('show'), 3500);
+        if (toastTimer) window.clearTimeout(toastTimer);
+        toastTimer = window.setTimeout(() => { toast.classList.remove('show'); toastTimer = null; }, 3500);
     };
 
     const closeConfirmModal = (confirmed) => {
@@ -84,6 +86,10 @@
                 error,
             });
             throw new Error(`API returned invalid JSON (HTTP ${response.status}).`);
+        }
+        if (response.status === 401) {
+            window.location.href = 'login.php';
+            throw new Error('Session expired. Redirecting to login…');
         }
         if (!response.ok || data.status === 'error') {
             console.error('[Dashboard API] Request failed', {
@@ -144,7 +150,10 @@
             const card = qs(`[data-service-card="${key}"]`);
             if (card) { card.classList.toggle('ok', value === 'running'); card.classList.toggle('bad', value !== 'running'); }
         });
-        qsa('[data-summary]').forEach((element) => { element.textContent = escapeText(getPath(data, element.dataset.summary)); });
+        qsa('[data-summary]').forEach((element) => {
+            const val = getPath(data, element.dataset.summary);
+            element.textContent = val === undefined || val === null ? '—' : escapeText(val);
+        });
         setText('[data-php-version]', data.php?.default_version || '—');
         const bot = data.bot_protection || {};
         const botProvider = qs('[data-bot-provider]');
@@ -181,8 +190,9 @@
         setText('[data-last-updated]', `Updated ${new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}`);
     };
 
-    const loadSnapshot = async () => {
-        try { const result = await apiGet('snapshot'); renderStatus(result.data || {}); const events = await apiGet('events'); renderEvents(events.data || []); }
+    const loadSnapshot = async (passive = false) => {
+        const params = passive ? { passive: '1' } : {};
+        try { const result = await apiGet('snapshot', params); renderStatus(result.data || {}); const events = await apiGet('events', params); renderEvents(events.data || []); }
         catch (error) { showToast(error.message, true); }
     };
 
@@ -353,8 +363,24 @@
         catch (error) { showToast(error.message, true); }
     };
 
+    const sectionTitles = {
+        dashboard: 'Dashboard Overview',
+        websites: 'Websites',
+        nginx: 'Nginx',
+        'php-fpm': 'PHP-FPM',
+        mariadb: 'MariaDB',
+        ssl: 'SSL Certificates',
+        firewall: 'Firewall',
+        'bot-protection': 'Bot Protection',
+        logs: 'Logs',
+        cron: 'Cron Jobs',
+        backup: 'Backup',
+        updates: 'System Update',
+        settings: 'Settings',
+    };
+
     qsa('[data-section]').forEach((link) => link.addEventListener('click', (event) => {
-        event.preventDefault(); const section = link.dataset.section; qsa('[data-section]').forEach((item) => item.classList.toggle('is-active', item === link)); qsa('[data-panel]').forEach((panel) => panel.classList.toggle('is-visible', panel.dataset.panel === section)); qs('#page-title').textContent = section === 'dashboard' ? 'Dashboard Overview' : section.replace('-', ' ').replace(/\b\w/g, (letter) => letter.toUpperCase()); qs('#sidebar')?.classList.remove('open'); if (section === 'websites') loadWebsites(); if (section === 'backup') loadBackups(); if (section === 'cron') loadCron();
+        event.preventDefault(); const section = link.dataset.section; qsa('[data-section]').forEach((item) => item.classList.toggle('is-active', item === link)); qsa('[data-panel]').forEach((panel) => panel.classList.toggle('is-visible', panel.dataset.panel === section)); qs('#page-title').textContent = sectionTitles[section] || section.replace(/-/g, ' ').replace(/\b\w/g, (letter) => letter.toUpperCase()); qs('#sidebar')?.classList.remove('open'); if (section === 'websites') loadWebsites(); if (section === 'backup') loadBackups(); if (section === 'cron') loadCron();
     }));
     const botProvider = qs('[data-bot-provider]');
     const botSiteKey = qs('[data-bot-site-key]');
@@ -392,9 +418,9 @@
         catch (error) { showToast(error.message, true); }
         finally { button.disabled = false; }
     }));
-    qs('[data-refresh]')?.addEventListener('click', loadSnapshot);
+    qs('[data-refresh]')?.addEventListener('click', () => loadSnapshot(false));
     qs('[data-load-logs]')?.addEventListener('click', loadLogs);
     qs('[data-sidebar-toggle]')?.addEventListener('click', () => qs('#sidebar')?.classList.toggle('open'));
-    loadSnapshot();
-    window.setInterval(loadSnapshot, 30000);
+    loadSnapshot(false);
+    window.setInterval(() => loadSnapshot(true), 30000);
 })();
