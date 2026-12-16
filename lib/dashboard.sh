@@ -5,6 +5,7 @@
 # endpoints and the explicitly whitelisted actions below.
 DASHBOARD_INSTALL_ROOT="$(root_path /opt/serverctl/dashboard)"
 DASHBOARD_CONFIG_FILE="$(root_path /etc/serverctl/dashboard.conf)"
+DASHBOARD_TOTP_FILE="$(root_path /etc/serverctl/dashboard-totp.json)"
 DASHBOARD_NGINX_AVAILABLE="$(root_path /etc/nginx/sites-available/serverctl-dashboard.conf)"
 DASHBOARD_NGINX_ENABLED="$(root_path /etc/nginx/sites-enabled/serverctl-dashboard.conf)"
 DASHBOARD_STATE_DIR="$(root_path /var/lib/serverctl/dashboard)"
@@ -59,6 +60,142 @@ serverctl_config_set_value() {
   chmod 0640 "$temporary"
   if [[ "$SERVERCTL_TEST_MODE" != 1 ]]; then chown root:root "$temporary"; fi
   mv -f -- "$temporary" "$CONFIG_FILE"
+}
+
+dashboard_totp_devices_public_json() {
+  local legacy_en legacy_sec
+  legacy_en=$(record_get "$DASHBOARD_CONFIG_FILE" DASHBOARD_TOTP_ENABLED || printf 0)
+  legacy_sec=$(record_get "$DASHBOARD_CONFIG_FILE" DASHBOARD_TOTP_SECRET || printf '')
+  if has_command php; then
+    TOTP_FILE="$DASHBOARD_TOTP_FILE" LEGACY_EN="$legacy_en" LEGACY_SEC="$legacy_sec" php -r '
+      $file = getenv("TOTP_FILE");
+      $out = [];
+      $seen = [];
+      if (is_readable($file)) {
+        $arr = json_decode((string) file_get_contents($file), true);
+        if (is_array($arr)) {
+          foreach ($arr as $d) {
+            if (!is_array($d) || empty($d["id"]) || empty($d["secret"])) continue;
+            $out[] = [
+              "id" => (string) $d["id"],
+              "name" => (string) ($d["name"] ?? "Authenticator"),
+              "created_at" => (string) ($d["created_at"] ?? ""),
+            ];
+            $seen[(string) $d["secret"]] = true;
+          }
+        }
+      }
+      $len = getenv("LEGACY_EN"); $lsec = trim((string) getenv("LEGACY_SEC"));
+      if ($len === "1" && $lsec !== "" && !isset($seen[$lsec])) {
+        $out[] = ["id" => "legacy", "name" => "Primary Authenticator", "created_at" => ""];
+      }
+      echo json_encode($out, JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE);
+    ' 2>/dev/null || printf '[]'
+  else
+    printf '[]'
+  fi
+}
+
+dashboard_totp_add_device() {
+  local dev_id=$1 dev_name=$2 dev_secret=$3 created legacy_en legacy_sec temporary
+  [[ "$dev_id" =~ ^dev_[a-f0-9]{8,16}$ ]] || die 'Invalid 2FA device ID.' "$EXIT_VALIDATION"
+  [[ -n "$dev_name" && ${#dev_name} -le 160 && "$dev_name" != *$'\n'* && "$dev_name" != *$'\r'* && "$dev_name" != *$'\t'* ]] || die 'Invalid 2FA device name.' "$EXIT_VALIDATION"
+  [[ "$dev_secret" =~ ^[A-Z2-7]{16,64}$ ]] || die 'Invalid TOTP secret.' "$EXIT_VALIDATION"
+  has_command php || die 'PHP CLI is required to manage 2FA devices.' "$EXIT_SYSTEM"
+  created=$(timestamp)
+  legacy_en=$(record_get "$DASHBOARD_CONFIG_FILE" DASHBOARD_TOTP_ENABLED || printf 0)
+  legacy_sec=$(record_get "$DASHBOARD_CONFIG_FILE" DASHBOARD_TOTP_SECRET || printf '')
+  temporary=$(mktemp "$(dirname "$DASHBOARD_TOTP_FILE")/.dashboard-totp.XXXXXX")
+  if ! TOTP_FILE="$DASHBOARD_TOTP_FILE" DEV_ID="$dev_id" DEV_NAME="$dev_name" DEV_SECRET="$dev_secret" DEV_CREATED="$created" LEGACY_EN="$legacy_en" LEGACY_SEC="$legacy_sec" php -r '
+    $file = getenv("TOTP_FILE");
+    $list = [];
+    if (is_readable($file)) {
+      $arr = json_decode((string) file_get_contents($file), true);
+      if (is_array($arr)) {
+        foreach ($arr as $d) {
+          if (is_array($d) && !empty($d["id"]) && !empty($d["secret"])) $list[] = $d;
+        }
+      }
+    }
+    $len = getenv("LEGACY_EN"); $lsec = trim((string) getenv("LEGACY_SEC"));
+    if ($len === "1" && $lsec !== "") {
+      $exists = false;
+      foreach ($list as $d) { if (($d["secret"] ?? "") === $lsec) { $exists = true; break; } }
+      if (!$exists) {
+        $list[] = ["id" => "dev_legacy01", "name" => "Primary Authenticator", "secret" => $lsec, "created_at" => ""];
+      }
+    }
+    if (count($list) >= 10) { fwrite(STDERR, "Maximum of 10 authenticator devices reached.\n"); exit(4); }
+    $list[] = [
+      "id" => getenv("DEV_ID"),
+      "name" => getenv("DEV_NAME"),
+      "secret" => getenv("DEV_SECRET"),
+      "created_at" => getenv("DEV_CREATED"),
+    ];
+    echo json_encode($list, JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE) . "\n";
+  ' > "$temporary"; then
+    rm -f -- "$temporary"
+    die 'Unable to add 2FA authenticator device.' "$EXIT_VALIDATION"
+  fi
+  chmod 0640 "$temporary"
+  if [[ "$SERVERCTL_TEST_MODE" != 1 ]]; then chown root:www-data "$temporary"; fi
+  mv -f -- "$temporary" "$DASHBOARD_TOTP_FILE"
+  dashboard_config_set_value DASHBOARD_TOTP_ENABLED 1
+  dashboard_config_set_value DASHBOARD_TOTP_SECRET ''
+  audit_event 'dashboard totp add' SUCCESS "device=$dev_id"
+  ok "Authenticator device added: $dev_name"
+}
+
+dashboard_totp_remove_device() {
+  local dev_id=$1 temporary remaining=0
+  [[ "$dev_id" == legacy || "$dev_id" =~ ^dev_[a-f0-9]{8,16}$ ]] || die 'Invalid 2FA device ID.' "$EXIT_VALIDATION"
+  if [[ "$dev_id" == legacy ]]; then
+    dashboard_config_set_value DASHBOARD_TOTP_SECRET ''
+  fi
+  if [[ -f "$DASHBOARD_TOTP_FILE" ]] && has_command php; then
+    temporary=$(mktemp "$(dirname "$DASHBOARD_TOTP_FILE")/.dashboard-totp.XXXXXX")
+    if ! remaining=$(TOTP_FILE="$DASHBOARD_TOTP_FILE" DEV_ID="$dev_id" OUT_FILE="$temporary" php -r '
+      $file = getenv("TOTP_FILE");
+      $id = getenv("DEV_ID");
+      $arr = json_decode((string) file_get_contents($file), true);
+      if (!is_array($arr)) $arr = [];
+      $next = [];
+      $removed = false;
+      foreach ($arr as $d) {
+        if (!is_array($d) || empty($d["id"]) || empty($d["secret"])) continue;
+        if ((string) $d["id"] === $id) { $removed = true; continue; }
+        $next[] = $d;
+      }
+      if (!$removed && $id !== "legacy") { fwrite(STDERR, "Authenticator device not found.\n"); exit(4); }
+      file_put_contents(getenv("OUT_FILE"), json_encode($next, JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE) . "\n");
+      echo count($next);
+    '); then
+      rm -f -- "$temporary"
+      die 'Authenticator device not found.' "$EXIT_VALIDATION"
+    fi
+    if ((remaining == 0)); then
+      rm -f -- "$temporary" "$DASHBOARD_TOTP_FILE"
+    else
+      chmod 0640 "$temporary"
+      if [[ "$SERVERCTL_TEST_MODE" != 1 ]]; then chown root:www-data "$temporary"; fi
+      mv -f -- "$temporary" "$DASHBOARD_TOTP_FILE"
+    fi
+  fi
+  local legacy_sec
+  legacy_sec=$(record_get "$DASHBOARD_CONFIG_FILE" DASHBOARD_TOTP_SECRET || printf '')
+  if ((remaining == 0)) && [[ -z "$legacy_sec" ]]; then
+    dashboard_config_set_value DASHBOARD_TOTP_ENABLED 0
+  fi
+  audit_event 'dashboard totp remove' SUCCESS "device=$dev_id remaining=$remaining"
+  ok "Authenticator device removed: $dev_id"
+}
+
+dashboard_totp_clear_all() {
+  rm -f -- "$DASHBOARD_TOTP_FILE"
+  dashboard_config_set_value DASHBOARD_TOTP_ENABLED 0
+  dashboard_config_set_value DASHBOARD_TOTP_SECRET ''
+  audit_event 'dashboard totp clear' SUCCESS
+  ok 'All Dashboard 2FA devices have been disabled.'
 }
 
 dashboard_config_set_bot_values() {
@@ -257,13 +394,12 @@ dashboard_snapshot() {
       php_services_json+="{\"version\":$(dashboard_json_string "$php_v"),\"state\":$(dashboard_json_string "$php_svc_state"),\"default\":$(dashboard_json_string "$php_is_def")}"
     fi
   done
-  local session_timeout read_only_val read_only_flag=no totp_flag=no totp_enabled_cfg totp_secret_cfg dashboard_port_cfg
+  local session_timeout read_only_val read_only_flag=no totp_flag=no totp_devices_json='[]' dashboard_port_cfg
   session_timeout=$(record_get "$DASHBOARD_CONFIG_FILE" DASHBOARD_SESSION_TIMEOUT || printf 1800)
   read_only_val=$(record_get "$DASHBOARD_CONFIG_FILE" DASHBOARD_READ_ONLY || printf 0)
   [[ "$read_only_val" == 1 ]] && read_only_flag=yes
-  totp_enabled_cfg=$(record_get "$DASHBOARD_CONFIG_FILE" DASHBOARD_TOTP_ENABLED || printf 0)
-  totp_secret_cfg=$(record_get "$DASHBOARD_CONFIG_FILE" DASHBOARD_TOTP_SECRET || printf '')
-  [[ "$totp_enabled_cfg" == 1 && -n "$totp_secret_cfg" ]] && totp_flag=yes
+  totp_devices_json=$(dashboard_totp_devices_public_json)
+  [[ "$totp_devices_json" != '[]' && -n "$totp_devices_json" ]] && totp_flag=yes
   dashboard_port_cfg=$(record_get "$DASHBOARD_CONFIG_FILE" DASHBOARD_PORT || printf 8088)
 
   version=$DEFAULT_PHP_VERSION
@@ -283,10 +419,10 @@ dashboard_snapshot() {
   printf '"updates":{"available":%s,"security":%s,"reboot_required":%s},' "$(dashboard_json_number "$updates")" "$(dashboard_json_number "$security_updates")" "$(dashboard_json_string "$reboot")"
   printf '"security":{"score":%s},"php":{"default_version":%s,"installed_versions":[%s],"services":[%s]},' \
     "$(dashboard_json_number "$security_score")" "$(dashboard_json_string "$version")" "$installed_php_json" "$php_services_json"
-  printf '"settings":{"default_php":%s,"backup_retention":%s,"session_timeout":%s,"read_only":%s,"totp_enabled":%s,"ssh_port":%s,"dashboard_port":%s},' \
+  printf '"settings":{"default_php":%s,"backup_retention":%s,"session_timeout":%s,"read_only":%s,"totp_enabled":%s,"totp_devices":%s,"ssh_port":%s,"dashboard_port":%s},' \
     "$(dashboard_json_string "$DEFAULT_PHP_VERSION")" "$(dashboard_json_number "$BACKUP_RETENTION")" \
     "$(dashboard_json_number "$session_timeout")" "$(dashboard_json_string "$read_only_flag")" \
-    "$(dashboard_json_string "$totp_flag")" "$(dashboard_json_number "$SSH_PORT")" "$(dashboard_json_number "$dashboard_port_cfg")"
+    "$(dashboard_json_string "$totp_flag")" "$totp_devices_json" "$(dashboard_json_number "$SSH_PORT")" "$(dashboard_json_number "$dashboard_port_cfg")"
   printf '"bot_protection":{"provider":%s,"enabled":%s,"site_key":%s,"secret_configured":%s}}}\n' \
     "$(dashboard_json_string "$bot_provider")" "$(dashboard_json_string "$bot_enabled")" \
     "$(dashboard_json_string "$bot_site_key")" "$(dashboard_json_string "$bot_secret_configured")"
@@ -630,18 +766,27 @@ dashboard_2fa() {
   case "$sub" in
     status)
       (($# == 0)) || die 'dashboard 2fa status accepts no arguments.' "$EXIT_INVALID_ARGUMENT"
-      local enabled secret
-      enabled=$(record_get "$DASHBOARD_CONFIG_FILE" DASHBOARD_TOTP_ENABLED || printf 0)
-      secret=$(record_get "$DASHBOARD_CONFIG_FILE" DASHBOARD_TOTP_SECRET || printf '')
-      if [[ "$enabled" == 1 && -n "$secret" ]]; then printf 'Dashboard 2FA (TOTP): ENABLED\n'; else printf 'Dashboard 2FA (TOTP): DISABLED\n'; fi
+      local devices_json
+      devices_json=$(dashboard_totp_devices_public_json)
+      if [[ "$devices_json" != '[]' && -n "$devices_json" ]]; then
+        printf 'Dashboard 2FA (TOTP): ENABLED\n'
+        if has_command php; then
+          DEVICES_JSON="$devices_json" php -r '
+            $arr = json_decode((string) getenv("DEVICES_JSON"), true) ?: [];
+            printf("Enrolled devices    : %d\n", count($arr));
+            foreach ($arr as $d) {
+              printf("  - %s (%s) %s\n", $d["name"] ?? "Authenticator", $d["id"] ?? "", $d["created_at"] ?? "");
+            }
+          '
+        fi
+      else
+        printf 'Dashboard 2FA (TOTP): DISABLED\n'
+      fi
       ;;
     reset)
       (($# == 0)) || die 'dashboard 2fa reset accepts no arguments.' "$EXIT_INVALID_ARGUMENT"
-      confirm 'Disable Dashboard 2FA (TOTP) and clear its secret?' || die 'Cancelled.' "$EXIT_GENERAL"
-      dashboard_config_set_value DASHBOARD_TOTP_ENABLED 0
-      dashboard_config_set_value DASHBOARD_TOTP_SECRET ''
-      audit_event 'dashboard 2fa reset' SUCCESS
-      ok 'Dashboard 2FA (TOTP) has been disabled.'
+      confirm 'Disable Dashboard 2FA (TOTP) and remove all enrolled devices?' || die 'Cancelled.' "$EXIT_GENERAL"
+      dashboard_totp_clear_all
       ;;
     *) die 'Usage: serverctl dashboard 2fa <status|reset>' "$EXIT_INVALID_ARGUMENT" ;;
   esac
@@ -841,6 +986,21 @@ dashboard_action() {
       audit_event 'dashboard password set' SUCCESS
       ok 'Dashboard password updated.'
       ;;
+    totp-add)
+      [[ "$#" -eq 3 && "${3:-}" == --secret-stdin ]] || die 'totp-add requires ID NAME --secret-stdin.' "$EXIT_INVALID_ARGUMENT"
+      local totp_sec=''
+      IFS= read -r totp_sec || true
+      totp_sec=${totp_sec%$'\r'}
+      dashboard_totp_add_device "$1" "$2" "$totp_sec"
+      ;;
+    totp-remove)
+      (($# == 1)) || die 'totp-remove requires one device ID.' "$EXIT_INVALID_ARGUMENT"
+      dashboard_totp_remove_device "$1"
+      ;;
+    totp-clear)
+      (($# == 0)) || die 'totp-clear accepts no arguments.' "$EXIT_INVALID_ARGUMENT"
+      dashboard_totp_clear_all
+      ;;
     totp-set)
       [[ "$#" -eq 2 && "${2:-}" == --secret-stdin ]] || die 'totp-set requires ENABLED --secret-stdin.' "$EXIT_INVALID_ARGUMENT"
       local totp_en=$1 totp_sec=''
@@ -848,14 +1008,10 @@ dashboard_action() {
       IFS= read -r totp_sec || true
       totp_sec=${totp_sec%$'\r'}
       if [[ "$totp_en" == 1 ]]; then
-        [[ "$totp_sec" =~ ^[A-Z2-7]{16,64}$ ]] || die 'Invalid TOTP secret.' "$EXIT_VALIDATION"
+        dashboard_totp_add_device "dev_$(date '+%s')" "Primary Authenticator" "$totp_sec"
       else
-        totp_sec=''
+        dashboard_totp_clear_all
       fi
-      dashboard_config_set_value DASHBOARD_TOTP_ENABLED "$totp_en"
-      dashboard_config_set_value DASHBOARD_TOTP_SECRET "$totp_sec"
-      audit_event 'dashboard totp set' SUCCESS "enabled=$totp_en"
-      ok "Dashboard 2FA (TOTP): $([[ "$totp_en" == 1 ]] && printf enabled || printf disabled)"
       ;;
     dashboard-config-set)
       (($# == 2)) || die 'dashboard-config-set requires KEY VALUE.' "$EXIT_INVALID_ARGUMENT"
@@ -1121,7 +1277,7 @@ dashboard_uninstall() {
   [[ -f "$DASHBOARD_CONFIG_FILE" ]] || die 'Dashboard is not configured.' "$EXIT_VALIDATION"
   local domain; domain=$(record_get "$DASHBOARD_CONFIG_FILE" DASHBOARD_DOMAIN || sed -n 's/^DASHBOARD_DOMAIN=//p' "$DASHBOARD_CONFIG_FILE")
   confirm "Disable and remove Dashboard configuration and Nginx site?" "$domain" || die 'Cancelled.' "$EXIT_GENERAL"
-  rm -f -- "$DASHBOARD_NGINX_ENABLED" "$DASHBOARD_NGINX_AVAILABLE" "$DASHBOARD_CONFIG_FILE"
+  rm -f -- "$DASHBOARD_NGINX_ENABLED" "$DASHBOARD_NGINX_AVAILABLE" "$DASHBOARD_CONFIG_FILE" "$DASHBOARD_TOTP_FILE"
   rm -rf -- "$DASHBOARD_STATE_DIR"
   run_cmd systemctl reload nginx || true
   audit_event 'dashboard uninstall' SUCCESS "domain=$domain"

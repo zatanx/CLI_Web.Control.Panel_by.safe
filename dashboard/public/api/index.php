@@ -69,18 +69,36 @@ $target = trim((string) ($_POST['target'] ?? ''));
 $current_password = (string) ($_POST['current_password'] ?? '');
 
 if ($action === 'totp-setup') {
+    if (count(dashboard_totp_devices()) >= 10) {
+        dashboard_json_response(['status' => 'error', 'message' => 'Maximum of 10 authenticator devices reached.'], 422);
+    }
+    $device_name = trim((string) ($_POST['device_name'] ?? ''));
+    $device_name = preg_replace('/[\x00-\x1f\x7f]+/', ' ', $device_name) ?? '';
+    $device_name = trim($device_name);
+    if ($device_name === '') {
+        $device_name = 'Authenticator ' . (count(dashboard_totp_devices()) + 1);
+    }
+    if (strlen($device_name) > 160) {
+        dashboard_json_response(['status' => 'error', 'message' => 'Device name is too long.'], 422);
+    }
+    $device_id = dashboard_totp_generate_device_id();
     $secret = dashboard_totp_generate_secret();
     $_SESSION['pending_totp_setup'] = [
+        'id' => $device_id,
+        'name' => $device_name,
         'secret' => $secret,
         'expires' => time() + 600,
     ];
     $user = (string) ($_SESSION['user'] ?? dashboard_config('DASHBOARD_USER', 'admin'));
     $domain = (string) dashboard_config('DASHBOARD_DOMAIN', 'serverctl');
     $issuer = 'serverctl (' . ($domain !== '' ? $domain : 'dashboard') . ')';
-    $uri = dashboard_totp_uri($secret, $user, $issuer);
+    $account = $user . ' - ' . $device_name;
+    $uri = dashboard_totp_uri($secret, $account, $issuer);
     dashboard_json_response([
         'status' => 'success',
         'data' => [
+            'id' => $device_id,
+            'device_name' => $device_name,
             'secret' => $secret,
             'uri' => $uri,
             'qr_svg' => dashboard_qr_svg_data_uri($uri),
@@ -98,7 +116,7 @@ $requires_confirmation = in_array($action, [
     'ssl-enable', 'database-create', 'database-remove',
     'sftp-enable', 'sftp-disable', 'sftp-password',
     'update-check', 'update-security', 'update-all', 'update-serverctl',
-    'password-change', 'totp-enable', 'totp-disable', 'dashboard-config-set', 'serverctl-config-set',
+    'password-change', 'totp-add', 'totp-enable', 'totp-remove', 'totp-disable', 'dashboard-config-set', 'serverctl-config-set',
     'bot-protection-set', 'cron-add-website', 'cron-edit-website', 'cron-enable', 'cron-disable', 'cron-run', 'cron-delete',
 ], true);
 if ($requires_confirmation && (string) ($_POST['confirmed'] ?? '') !== '1') {
@@ -110,7 +128,7 @@ $requires_reauth = in_array($action, [
     'website-remove', 'database-remove', 'backup-delete', 'backup-restore',
     'nginx-block-save', 'nginx-restore',
     'firewall-remove', 'update-security', 'update-all', 'update-serverctl',
-    'password-change', 'totp-enable', 'totp-disable',
+    'password-change', 'totp-add', 'totp-enable', 'totp-remove', 'totp-disable',
 ], true) || ($action === 'dashboard-config-set' && $key_param === 'read-only');
 
 if ($requires_reauth && !dashboard_verify_current_password($current_password)) {
@@ -158,25 +176,30 @@ try {
         $arguments = ['password-set', '--hash-stdin'];
         $stdin_input = password_hash($new_password, PASSWORD_DEFAULT);
         $audit_target = 'dashboard-password';
-    } elseif ($action === 'totp-enable') {
+    } elseif ($action === 'totp-add' || $action === 'totp-enable') {
         $pending = $_SESSION['pending_totp_setup'] ?? null;
-        if (!is_array($pending) || (int) ($pending['expires'] ?? 0) < time() || !isset($pending['secret'])) {
-            throw new RuntimeException('2FA setup session expired. Click Generate Secret again.');
+        if (!is_array($pending) || (int) ($pending['expires'] ?? 0) < time() || !isset($pending['secret'], $pending['id'], $pending['name'])) {
+            throw new RuntimeException('2FA setup session expired. Click Generate QR Code again.');
         }
         $totp_code = trim((string) ($_POST['totp_code'] ?? ''));
         $pending_secret = (string) $pending['secret'];
+        $pending_id = (string) $pending['id'];
+        $pending_name = (string) $pending['name'];
         if (!dashboard_totp_verify($pending_secret, $totp_code, 1)) {
             throw new RuntimeException('Invalid 6-digit authenticator code.');
         }
-        $cli_action = 'totp-set';
-        $arguments = ['totp-set', '1', '--secret-stdin'];
+        $cli_action = 'totp-add';
+        $arguments = ['totp-add', $pending_id, $pending_name, '--secret-stdin'];
         $stdin_input = $pending_secret;
-        $audit_target = 'enable';
+        $audit_target = $pending_id;
+    } elseif ($action === 'totp-remove') {
+        $cli_action = 'totp-remove';
+        $arguments = ['totp-remove', $target];
+        $audit_target = $target;
     } elseif ($action === 'totp-disable') {
-        $cli_action = 'totp-set';
-        $arguments = ['totp-set', '0', '--secret-stdin'];
-        $stdin_input = '';
-        $audit_target = 'disable';
+        $cli_action = 'totp-clear';
+        $arguments = ['totp-clear'];
+        $audit_target = 'disable-all';
     } else {
         $arguments = match ($action) {
             'bot-protection-set' => ['bot-protection-set', $provider, $site_key, '--secret-stdin'],
@@ -226,7 +249,7 @@ try {
         $err_msg = trim($result['stderr']) !== '' ? trim($result['stderr']) : 'The requested action failed.';
         dashboard_json_response(['status' => 'error', 'message' => $err_msg, 'output' => trim($result['stderr'])], 422);
     }
-    if ($action === 'totp-enable') {
+    if ($action === 'totp-add' || $action === 'totp-enable') {
         unset($_SESSION['pending_totp_setup']);
     }
 

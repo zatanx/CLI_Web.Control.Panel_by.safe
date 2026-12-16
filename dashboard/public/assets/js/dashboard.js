@@ -225,10 +225,25 @@
         populatePhpSelects(data.php?.installed_versions, data.php?.default_version);
         renderPhpServices(data.php?.services || []);
 
-        const totpEnabled = settings.totp_enabled === 'yes';
-        setText('[data-settings-totp-status]', totpEnabled ? 'Enabled' : 'Disabled');
-        if (qs('[data-totp-disabled-box]')) qs('[data-totp-disabled-box]').hidden = totpEnabled;
+        const totpDevices = Array.isArray(settings.totp_devices) ? settings.totp_devices : [];
+        const totpEnabled = settings.totp_enabled === 'yes' || totpDevices.length > 0;
+        setText('[data-settings-totp-status]', totpEnabled ? `Enabled (${totpDevices.length} ${totpDevices.length === 1 ? 'device' : 'devices'})` : 'Disabled');
         if (qs('[data-totp-enabled-box]')) qs('[data-totp-enabled-box]').hidden = !totpEnabled;
+        const totpWrap = qs('[data-totp-devices-wrap]');
+        const totpList = qs('[data-totp-devices-list]');
+        if (totpWrap) totpWrap.hidden = totpDevices.length === 0;
+        if (totpList) {
+            totpList.replaceChildren();
+            totpDevices.forEach((dev) => {
+                const row = document.createElement('tr');
+                [dev.name || 'Authenticator', dev.created_at || '—'].forEach((v) => { const td = document.createElement('td'); td.textContent = escapeText(v); row.appendChild(td); });
+                const td = document.createElement('td');
+                const btn = document.createElement('button');
+                btn.type = 'button'; btn.className = 'button button-danger button-small'; btn.textContent = 'Remove';
+                btn.dataset.totpRemoveId = dev.id; btn.dataset.totpRemoveName = dev.name || dev.id;
+                td.appendChild(btn); row.appendChild(td); totpList.appendChild(row);
+            });
+        }
         const retentionSelect = qs('[data-settings-retention]');
         if (retentionSelect && settings.backup_retention) retentionSelect.value = String(settings.backup_retention);
         const timeoutInput = qs('[data-settings-timeout]');
@@ -1119,14 +1134,16 @@
 
     // --- Settings & 2FA ---
     qs('[data-totp-generate]')?.addEventListener('click', async () => {
+        const deviceName = qs('[data-totp-device-name]')?.value.trim() || '';
         try {
-            const res = await apiPost('totp-setup', '', false);
+            const res = await apiPost('totp-setup', '', false, { device_name: deviceName });
             const d = res.data || {};
+            setText('[data-totp-setup-label]', d.device_name || 'Authenticator');
             if (qs('[data-totp-qr]')) qs('[data-totp-qr]').src = d.qr_svg || '';
             if (qs('[data-totp-secret-display]')) qs('[data-totp-secret-display]').value = d.secret || '';
             if (qs('[data-totp-uri-display]')) qs('[data-totp-uri-display]').value = d.uri || '';
             if (qs('[data-totp-setup-box]')) qs('[data-totp-setup-box]').hidden = false;
-            showToast('2FA QR code generated. Scan it with Google Authenticator and verify below.');
+            showToast(`2FA QR code generated for ${d.device_name || 'device'}. Scan and verify below.`);
         } catch (error) { showToast(error.message, true); }
     });
 
@@ -1136,18 +1153,35 @@
         const currentPassword = qs('[data-totp-enable-password]')?.value || '';
         if (!totpCode || !currentPassword) return;
         try {
-            await apiPost('totp-enable', '', true, { totp_code: totpCode, current_password: currentPassword });
-            showToast('Two-Factor Authentication enabled.');
+            await apiPost('totp-add', '', true, { totp_code: totpCode, current_password: currentPassword });
+            showToast('Authenticator device verified and added.');
             event.target.reset();
+            if (qs('[data-totp-device-name]')) qs('[data-totp-device-name]').value = '';
             if (qs('[data-totp-setup-box]')) qs('[data-totp-setup-box]').hidden = true;
             await loadSnapshot();
         } catch (error) { showToast(error.message, true); }
     });
 
-    qs('[data-totp-disable]')?.addEventListener('click', async () => {
-        const confirmRes = await showConfirmModal('Disable Two-Factor Authentication for Dashboard logins?', true);
+    qs('[data-totp-devices-list]')?.addEventListener('click', async (event) => {
+        const btn = event.target.closest('button[data-totp-remove-id]');
+        if (!btn) return;
+        const id = btn.dataset.totpRemoveId;
+        const name = btn.dataset.totpRemoveName;
+        const confirmRes = await showConfirmModal(`Remove authenticator device "${name}"?`, true);
         if (!confirmRes.ok) return;
-        try { await apiPost('totp-disable', '', true, { current_password: confirmRes.password }); showToast('Two-Factor Authentication disabled.'); await loadSnapshot(); }
+        btn.disabled = true;
+        try {
+            await apiPost('totp-remove', id, true, { current_password: confirmRes.password });
+            showToast(`Authenticator device "${name}" removed.`);
+            await loadSnapshot();
+        } catch (error) { showToast(error.message, true); }
+        finally { btn.disabled = false; }
+    });
+
+    qs('[data-totp-disable]')?.addEventListener('click', async () => {
+        const confirmRes = await showConfirmModal('Disable Two-Factor Authentication and remove ALL enrolled devices?', true);
+        if (!confirmRes.ok) return;
+        try { await apiPost('totp-disable', '', true, { current_password: confirmRes.password }); showToast('All 2FA devices removed.'); await loadSnapshot(); }
         catch (error) { showToast(error.message, true); }
     });
 

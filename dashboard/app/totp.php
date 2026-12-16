@@ -3,10 +3,54 @@ declare(strict_types=1);
 
 const DASHBOARD_TOTP_ALPHABET = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ234567';
 
+function dashboard_totp_devices_file(): string
+{
+    return getenv('SERVERCTL_DASHBOARD_TOTP_FILE') ?: '/etc/serverctl/dashboard-totp.json';
+}
+
+function dashboard_totp_devices(): array
+{
+    $devices = [];
+    $seen_secrets = [];
+    $file = dashboard_totp_devices_file();
+    if (is_readable($file)) {
+        $decoded = json_decode((string) @file_get_contents($file), true);
+        if (is_array($decoded)) {
+            foreach ($decoded as $item) {
+                if (!is_array($item)) {
+                    continue;
+                }
+                $id = trim((string) ($item['id'] ?? ''));
+                $name = trim((string) ($item['name'] ?? 'Authenticator'));
+                $secret = strtoupper(trim((string) ($item['secret'] ?? '')));
+                $created = trim((string) ($item['created_at'] ?? ''));
+                if ($id !== '' && dashboard_totp_valid_secret($secret)) {
+                    $devices[] = [
+                        'id' => $id,
+                        'name' => $name !== '' ? $name : 'Authenticator',
+                        'secret' => $secret,
+                        'created_at' => $created,
+                    ];
+                    $seen_secrets[$secret] = true;
+                }
+            }
+        }
+    }
+    $legacy_secret = dashboard_totp_secret();
+    if (dashboard_config('DASHBOARD_TOTP_ENABLED', '0') === '1' && dashboard_totp_valid_secret($legacy_secret) && !isset($seen_secrets[$legacy_secret])) {
+        $devices[] = [
+            'id' => 'legacy',
+            'name' => 'Primary Authenticator',
+            'secret' => $legacy_secret,
+            'created_at' => '',
+        ];
+    }
+    return $devices;
+}
+
 function dashboard_totp_enabled(): bool
 {
-    return dashboard_config('DASHBOARD_TOTP_ENABLED', '0') === '1'
-        && dashboard_totp_secret() !== '';
+    return count(dashboard_totp_devices()) > 0;
 }
 
 function dashboard_totp_secret(): string
@@ -17,6 +61,16 @@ function dashboard_totp_secret(): string
 function dashboard_totp_valid_secret(string $secret): bool
 {
     return preg_match('/^[A-Z2-7]{16,64}$/', strtoupper(trim($secret))) === 1;
+}
+
+function dashboard_totp_valid_device_id(string $id): bool
+{
+    return $id === 'legacy' || preg_match('/^dev_[a-f0-9]{8,16}$/', $id) === 1;
+}
+
+function dashboard_totp_generate_device_id(): string
+{
+    return 'dev_' . bin2hex(random_bytes(6));
 }
 
 function dashboard_totp_generate_secret(int $bytes = 20): string
@@ -101,6 +155,26 @@ function dashboard_totp_verify(string $secret, string $code, int $window = 1, ?i
         }
     }
     return false;
+}
+
+function dashboard_totp_verify_any(string $code, ?string &$matched_device_id = null, ?int &$matched_slice = null): bool
+{
+    $code = preg_replace('/\s+/', '', trim($code)) ?? '';
+    if (!preg_match('/^[0-9]{6}$/', $code)) {
+        return false;
+    }
+    $matched = false;
+    foreach (dashboard_totp_devices() as $device) {
+        $slice = null;
+        if (dashboard_totp_verify($device['secret'], $code, 1, $slice)) {
+            if (!$matched) {
+                $matched = true;
+                $matched_device_id = $device['id'];
+                $matched_slice = $slice;
+            }
+        }
+    }
+    return $matched;
 }
 
 function dashboard_totp_uri(string $secret, string $user, string $issuer = 'serverctl'): string

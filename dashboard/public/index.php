@@ -389,24 +389,34 @@ $read_only = dashboard_config('DASHBOARD_READ_ONLY', '0') === '1';
                     <section class="panel">
                         <h3>Two-Factor Authentication (TOTP)</h3>
                         <div class="detail-row"><span>Status</span><strong data-settings-totp-status>Disabled</strong></div>
-                        <p class="muted section-spacer-sm">Use Google Authenticator, Authy, 1Password, or Bitwarden. Secrets are generated locally and never sent to third-party QR APIs.</p>
-                        <div data-totp-disabled-box class="section-spacer-sm">
-                            <button class="button button-primary" type="button" data-totp-generate>Generate 2FA Secret</button>
+                        <p class="muted section-spacer-sm">Supports multiple devices (Google Authenticator, Authy, 1Password, Bitwarden). Each device gets its own independent secret and QR code so a lost device can be revoked without affecting others.</p>
+
+                        <div data-totp-devices-wrap hidden class="section-spacer-sm">
+                            <div class="table-wrap"><table><thead><tr><th>Device</th><th>Added</th><th>Actions</th></tr></thead><tbody data-totp-devices-list></tbody></table></div>
+                        </div>
+
+                        <div class="section-spacer-sm">
+                            <label>Add Authenticator Device (up to 10)
+                                <div class="inline-field">
+                                    <input type="text" maxlength="48" data-totp-device-name placeholder="e.g. iPhone, Backup Android">
+                                    <button class="button button-primary" type="button" data-totp-generate>Generate QR Code</button>
+                                </div>
+                            </label>
                             <div data-totp-setup-box hidden class="sub-panel section-spacer-sm">
-                                <p class="muted">Scan this QR code with Google Authenticator (or enter the secret key manually), then verify with a 6-digit code:</p>
+                                <p class="muted">Scan this QR code with Google Authenticator for <strong data-totp-setup-label>—</strong>, then enter the 6-digit code to activate:</p>
                                 <div class="totp-qr-wrap"><img class="totp-qr" data-totp-qr alt="Google Authenticator QR Code" width="220" height="220"></div>
                                 <label>Secret Key (Base32)<div class="inline-field"><input type="text" readonly data-totp-secret-display><button class="button button-ghost" type="button" data-copy-target="[data-totp-secret-display]">Copy</button></div></label>
                                 <label>otpauth URI<div class="inline-field"><input type="text" readonly data-totp-uri-display><button class="button button-ghost" type="button" data-copy-target="[data-totp-uri-display]">Copy</button></div></label>
                                 <form class="stack-form section-spacer-sm" data-totp-enable-form>
                                     <label>6-digit verification code<input type="text" inputmode="numeric" pattern="[0-9]{6}" maxlength="6" required data-totp-verify-code placeholder="000000"></label>
                                     <label>Current Dashboard password<input type="password" required data-totp-enable-password autocomplete="current-password"></label>
-                                    <div><button class="button button-primary" type="submit">Verify &amp; Enable 2FA</button></div>
+                                    <div><button class="button button-primary" type="submit">Verify &amp; Add Device</button></div>
                                 </form>
                             </div>
                         </div>
                         <div data-totp-enabled-box hidden class="section-spacer-sm">
-                            <p class="muted">If you lose access to your authenticator app, disable 2FA over SSH with <code>sudo serverctl dashboard 2fa reset</code>.</p>
-                            <div class="button-row"><button class="button button-danger" type="button" data-totp-disable>Disable 2FA</button></div>
+                            <p class="muted">If you lose all enrolled devices, reset 2FA over SSH with <code>sudo serverctl dashboard 2fa reset</code>.</p>
+                            <div class="button-row"><button class="button button-danger" type="button" data-totp-disable>Disable All 2FA Devices</button></div>
                         </div>
                     </section>
 

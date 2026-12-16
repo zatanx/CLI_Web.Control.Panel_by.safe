@@ -133,6 +133,9 @@ function dashboard_command(string $operation, array $arguments = [], bool $assum
             'update-all' => [0, 0],
             'update-serverctl' => [0, 0],
             'password-set' => [1, 1],
+            'totp-add' => [3, 3],
+            'totp-remove' => [1, 1],
+            'totp-clear' => [0, 0],
             'totp-set' => [2, 2],
             'dashboard-config-set' => [2, 2],
             'serverctl-config-set' => [2, 2],
@@ -289,6 +292,21 @@ function dashboard_command(string $operation, array $arguments = [], bool $assum
             if ((string) $arguments[1] !== '--hash-stdin' || !preg_match('/^(\$2[ayb]?\$|\$argon2)[A-Za-z0-9.\/$+=,_-]+$/', $hash)) {
                 throw new RuntimeException('Invalid password hash.');
             }
+        }
+        if ($action === 'totp-add') {
+            $dev_id = (string) ($arguments[1] ?? '');
+            $dev_name = (string) ($arguments[2] ?? '');
+            $flag = (string) ($arguments[3] ?? '');
+            $sec = (string) ($stdin_input ?? '');
+            if ($flag !== '--secret-stdin' || !preg_match('/^dev_[a-f0-9]{8,16}$/', $dev_id) || !dashboard_totp_valid_secret($sec)) {
+                throw new RuntimeException('Invalid 2FA device payload.');
+            }
+            if ($dev_name === '' || strlen($dev_name) > 160 || preg_match('/[\x00-\x1f\x7f]/', $dev_name)) {
+                throw new RuntimeException('Invalid 2FA device name.');
+            }
+        }
+        if ($action === 'totp-remove' && !dashboard_totp_valid_device_id((string) ($arguments[1] ?? ''))) {
+            throw new RuntimeException('Invalid 2FA device ID.');
         }
         if ($action === 'totp-set') {
             $en = (string) $arguments[1];

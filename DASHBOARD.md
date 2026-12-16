@@ -48,11 +48,11 @@ explicitly whitelisted administrative actions:
   `serverctl` updates) execute asynchronously via transient `systemd-run` units
   (`/usr/local/libexec/serverctl-job-run`) with live log polling under
   `/var/log/serverctl/jobs/`.
-- **Settings & 2FA (TOTP):** Enable RFC 6238 TOTP Two-Factor Authentication
-  (Google Authenticator, Authy, 1Password, Bitwarden) with locally generated SVG
-  QR codes (no third-party QR API calls), change Dashboard password,
-  configure session timeout, backup retention, default PHP version, and Read-Only
-  mode.
+- **Settings & 2FA (TOTP):** Enable multi-device RFC 6238 TOTP Two-Factor
+  Authentication (Google Authenticator, Authy, 1Password, Bitwarden — up to 10
+  independent devices with per-device labels, locally generated SVG QR codes,
+  and individual device revocation), change Dashboard password, configure
+  session timeout, backup retention, default PHP version, and Read-Only mode.
 
 All mutations require an authenticated administrator session, CSRF validation,
 browser confirmation, and an audit entry. High-risk actions (removing websites,
