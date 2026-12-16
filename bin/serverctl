@@ -8,7 +8,7 @@ CDPATH=; export CDPATH
 REAL_SELF=$(readlink -f -- "${BASH_SOURCE[0]}")
 SELF_DIR="$(cd -- "$(dirname -- "$REAL_SELF")" && pwd -P)"
 if [[ "$REAL_SELF" == /opt/serverctl/bin/serverctl ]]; then
-  unset SERVERCTL_LIB_DIR SERVERCTL_ROOT SERVERCTL_TEST_MODE SERVERCTL_CONFIG_FILE SERVERCTL_ASSUME_YES SERVERCTL_SOURCE_DIR CRON_EXECUTABLE CRON_SERVICE_OVERRIDE UPDATE_HISTORY_FILE CRON_TIMEOUT_SECONDS CRON_OUTPUT_LIMIT_BYTES
+  unset SERVERCTL_LIB_DIR SERVERCTL_ROOT SERVERCTL_TEST_MODE SERVERCTL_CONFIG_FILE SERVERCTL_ASSUME_YES SERVERCTL_SOURCE_DIR CRON_EXECUTABLE CRON_SERVICE_OVERRIDE UPDATE_HISTORY_FILE CRON_TIMEOUT_SECONDS CRON_OUTPUT_LIMIT_BYTES JOB_RUNNER_EXECUTABLE
 fi
 if [[ -n "${SERVERCTL_LIB_DIR:-}" ]]; then
   LIB_DIR="$SERVERCTL_LIB_DIR"
@@ -18,7 +18,7 @@ else
   LIB_DIR="/opt/serverctl/lib"
 fi
 
-for library in common validators registry render website php ssl database backup sftp security nginx system cron dashboard menu; do
+for library in common validators registry render website php ssl database backup sftp security nginx system cron jobs dashboard menu; do
   # shellcheck source=/dev/null
   source "$LIB_DIR/$library.sh"
 done
@@ -69,9 +69,11 @@ Commands:
   update serverctl|check|security|all
   update history|health|reboot-status
   version                              Show serverctl version
-  dashboard status|snapshot|websites|backups
-  dashboard cron|cron-status|cron-logs
+  dashboard status|snapshot|websites|databases|sftp|firewall|nginx-global|backups
+  dashboard cron|cron-status|cron-logs|jobs|job-log
   dashboard bot-protection status|set PROVIDER SITE_KEY <--secret SECRET|--secret-stdin>
+  dashboard 2fa status|reset
+  dashboard read-only on|off
   dashboard logs TYPE [LINES] [SEARCH]
   dashboard action ACTION [TARGET]
   cron list|add|edit|enable|disable|run|delete|logs|validate|status|refresh|system|website

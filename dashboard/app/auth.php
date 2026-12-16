@@ -4,6 +4,7 @@ declare(strict_types=1);
 require_once __DIR__ . '/config.php';
 require_once __DIR__ . '/security.php';
 require_once __DIR__ . '/bot.php';
+require_once __DIR__ . '/totp.php';
 
 function dashboard_session_start(): void
 {
@@ -108,18 +109,55 @@ function dashboard_record_login_success(string $ip): void
     });
 }
 
-function dashboard_login(string $username, string $password, string $bot_token = ''): bool
+function dashboard_verify_current_password(string $password): bool
+{
+    if ($password === '') {
+        return false;
+    }
+    $hash = (string) dashboard_config('DASHBOARD_PASSWORD_HASH', '');
+    return $hash !== '' && password_verify($password, $hash);
+}
+
+function dashboard_totp_consume_slice(int $slice): bool
+{
+    $accepted = false;
+    dashboard_update_rate_data(static function (array $data) use ($slice, &$accepted): array {
+        $last_slice = (int) ($data['_totp_last_slice'] ?? 0);
+        if ($slice > $last_slice) {
+            $data['_totp_last_slice'] = $slice;
+            $accepted = true;
+        }
+        return $data;
+    });
+    return $accepted;
+}
+
+function dashboard_has_pending_2fa(): bool
+{
+    dashboard_session_start();
+    $pending = $_SESSION['pending_2fa'] ?? null;
+    if (!is_array($pending)) {
+        return false;
+    }
+    if ((int) ($pending['expires'] ?? 0) < time()) {
+        unset($_SESSION['pending_2fa']);
+        return false;
+    }
+    return isset($pending['user']) && is_string($pending['user']) && $pending['user'] !== '';
+}
+
+function dashboard_login(string $username, string $password, string $bot_token = ''): string
 {
     dashboard_session_start();
     $ip = dashboard_client_ip();
     if (!dashboard_is_configured() || !dashboard_login_allowed($ip)) {
         dashboard_audit('LOGIN', 'BLOCKED', $username);
-        return false;
+        return 'failed';
     }
     if (!dashboard_bot_verify_login($bot_token)) {
         dashboard_record_login_failure($ip);
         dashboard_audit('LOGIN', 'BOT_FAILED');
-        return false;
+        return 'failed';
     }
     $configured_user = (string) dashboard_config('DASHBOARD_USER', '');
     $hash = (string) dashboard_config('DASHBOARD_PASSWORD_HASH', '');
@@ -128,10 +166,45 @@ function dashboard_login(string $username, string $password, string $bot_token =
     if (!$user_matches || !$password_matches) {
         dashboard_record_login_failure($ip);
         dashboard_audit('LOGIN', 'FAILED', $username);
+        return 'failed';
+    }
+    if (dashboard_totp_enabled()) {
+        session_regenerate_id(true);
+        $_SESSION['pending_2fa'] = [
+            'user' => $configured_user,
+            'expires' => time() + 300,
+        ];
+        dashboard_audit('LOGIN', '2FA_REQUIRED', $configured_user);
+        return '2fa_required';
+    }
+    session_regenerate_id(true);
+    unset($_SESSION['pending_2fa']);
+    $_SESSION['user'] = $configured_user;
+    $_SESSION['role'] = 'admin';
+    $_SESSION['last_activity'] = time();
+    dashboard_record_login_success($ip);
+    dashboard_audit('LOGIN', 'SUCCESS');
+    return 'ok';
+}
+
+function dashboard_login_verify_2fa(string $code): bool
+{
+    dashboard_session_start();
+    $ip = dashboard_client_ip();
+    if (!dashboard_has_pending_2fa() || !dashboard_login_allowed($ip)) {
+        dashboard_audit('LOGIN', '2FA_BLOCKED');
+        return false;
+    }
+    $pending_user = (string) $_SESSION['pending_2fa']['user'];
+    $matched_slice = null;
+    if (!dashboard_totp_verify(dashboard_totp_secret(), $code, 1, $matched_slice) || $matched_slice === null || !dashboard_totp_consume_slice($matched_slice)) {
+        dashboard_record_login_failure($ip);
+        dashboard_audit('LOGIN', '2FA_FAILED', $pending_user);
         return false;
     }
     session_regenerate_id(true);
-    $_SESSION['user'] = $configured_user;
+    unset($_SESSION['pending_2fa']);
+    $_SESSION['user'] = $pending_user;
     $_SESSION['role'] = 'admin';
     $_SESSION['last_activity'] = time();
     dashboard_record_login_success($ip);

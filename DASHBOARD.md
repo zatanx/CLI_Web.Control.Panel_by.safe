@@ -22,24 +22,60 @@ in `/etc/serverctl/dashboard.conf`, creates a separate Nginx site on port `8088`
 validates `nginx -t`, and reloads Nginx. Public domain deployments enforce HTTPS
 and reject mismatched `Host` headers.
 
-The PHP-FPM Dashboard can call only these sudo-approved operations:
+## Capabilities & Security Boundaries
 
-- read-only status and website JSON snapshots;
-- bounded log reads;
-- explicitly whitelisted, confirmed administrative actions.
+The PHP-FPM Dashboard can call only sudo-approved structured read endpoints and
+explicitly whitelisted administrative actions:
+
+- **Websites:** Create/remove isolated websites, change document root, switch PHP
+  versions, adjust per-site Nginx limits (upload limit, rate burst, static cache),
+  CSP headers, and IP allow/deny rules.
+- **SSL Certificates:** Issue Let's Encrypt HTTPS certificates asynchronously and
+  monitor expiry.
+- **MariaDB & SFTP:** List/create/delete databases and manage per-site SFTP
+  accounts; generated passwords are displayed once and never stored.
+- **Nginx & Firewall:** Reload/restart Nginx, tune validated global Nginx settings,
+  and add/remove UFW rules (SSH and Dashboard port rules are protected against
+  deletion from the Dashboard).
+- **Backups, Updates & Background Jobs:** Long-running tasks (SSL issuance, full
+  backups, website/database restores, Ubuntu security/all updates, and
+  `serverctl` updates) execute asynchronously via transient `systemd-run` units
+  (`/usr/local/libexec/serverctl-job-run`) with live log polling under
+  `/var/log/serverctl/jobs/`.
+- **Settings & 2FA (TOTP):** Enable RFC 6238 TOTP Two-Factor Authentication
+  (Google Authenticator, Authy, 1Password, Bitwarden), change Dashboard password,
+  configure session timeout, backup retention, default PHP version, and Read-Only
+  mode.
 
 All mutations require an authenticated administrator session, CSRF validation,
-browser confirmation, and an audit entry. Sessions use secure, HttpOnly,
-SameSite=Strict cookies and expire after 30 minutes of inactivity. Login is
-limited to five failures per 15 minutes per source IP.
+browser confirmation, and an audit entry. High-risk actions (removing websites,
+databases, backups, firewall rules, running restores/updates, changing password
+or 2FA, enabling Read-Only mode) also require re-entering the current Dashboard
+password.
+
+For defense-in-depth, free-form manual `nginx.conf` editing, root System Cron
+jobs, SSH hardening (`--disable-password`), encrypted `.gpg` restores, and full
+`serverctl-all-*` restores remain CLI-only over SSH.
+
+## CLI Recovery Commands
+
+If you lose access to your 2FA authenticator app or need to disable Read-Only
+mode:
+
+```text
+sudo serverctl dashboard 2fa status
+sudo serverctl dashboard 2fa reset
+sudo serverctl dashboard read-only off
+```
 
 ## Cron Jobs
 
 Cron Jobs are managed by the shared Cron module used by both the CLI and
 Dashboard. The Dashboard creates Website Cron jobs from a website, schedule,
 and script filename; it never accepts a command for direct execution. Run,
-enable, disable, edit, and delete actions are ID-based, confirmed, CSRF
-protected, permission checked, and audited.
+enable, disable, edit, and delete actions on the Dashboard are restricted to
+`TYPE=website` jobs and are ID-based, confirmed, CSRF protected, permission
+checked, and audited.
 
 The CLI also supports System Cron and read-only inspection of the host Cron
 directories:

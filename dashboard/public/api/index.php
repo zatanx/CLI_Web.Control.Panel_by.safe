@@ -11,25 +11,19 @@ $resource = (string) ($_GET['resource'] ?? 'snapshot');
 
 if ($_SERVER['REQUEST_METHOD'] === 'GET') {
     try {
-        if ($resource === 'snapshot') {
-            dashboard_json_response(dashboard_json_command('snapshot'));
-        }
-        if ($resource === 'websites') {
-            dashboard_json_response(dashboard_json_command('websites'));
-        }
-        if ($resource === 'backups') {
-            dashboard_json_response(dashboard_json_command('backups'));
-        }
-        if ($resource === 'cron') {
-            dashboard_json_response(dashboard_json_command('cron'));
-        }
-        if ($resource === 'cron-status') {
-            dashboard_json_response(dashboard_json_command('cron-status'));
+        $direct_resources = ['snapshot', 'websites', 'databases', 'sftp', 'firewall', 'nginx-global', 'backups', 'cron', 'cron-status', 'jobs'];
+        if (in_array($resource, $direct_resources, true)) {
+            dashboard_json_response(dashboard_json_command($resource));
         }
         if ($resource === 'cron-logs') {
             $id = (string) ($_GET['id'] ?? '');
             $limit = (string) ($_GET['limit'] ?? '100');
             dashboard_json_response(dashboard_json_command('cron-logs', [$id, $limit]));
+        }
+        if ($resource === 'job-log') {
+            $id = (string) ($_GET['id'] ?? '');
+            $limit = (string) ($_GET['limit'] ?? '100');
+            dashboard_json_response(dashboard_json_command('job-log', [$id, $limit]));
         }
         if ($resource === 'events') {
             dashboard_json_response(['status' => 'success', 'data' => dashboard_recent_events()]);
@@ -59,48 +53,176 @@ dashboard_require_admin(true);
 dashboard_verify_csrf();
 
 if (dashboard_config('DASHBOARD_READ_ONLY', '0') === '1') {
-    dashboard_json_response(['status' => 'error', 'message' => 'Dashboard is in read-only mode.'], 403);
+    dashboard_json_response(['status' => 'error', 'message' => 'Dashboard is in read-only mode. Disable it via CLI: sudo serverctl dashboard read-only off'], 403);
 }
 
 $action = (string) ($_POST['action'] ?? '');
-$target = (string) ($_POST['target'] ?? '');
-$provider = (string) ($_POST['provider'] ?? '');
-$site_key = (string) ($_POST['site_key'] ?? '');
-$secret = (string) ($_POST['secret'] ?? '');
-$website = (string) ($_POST['website'] ?? '');
-$schedule = (string) ($_POST['schedule'] ?? '');
-$script = (string) ($_POST['script'] ?? '');
-$description = (string) ($_POST['description'] ?? '');
-$enabled = (string) ($_POST['enabled'] ?? 'yes');
+$target = trim((string) ($_POST['target'] ?? ''));
+$current_password = (string) ($_POST['current_password'] ?? '');
+
+if ($action === 'totp-setup') {
+    $secret = dashboard_totp_generate_secret();
+    $_SESSION['pending_totp_setup'] = [
+        'secret' => $secret,
+        'expires' => time() + 600,
+    ];
+    $user = (string) ($_SESSION['user'] ?? dashboard_config('DASHBOARD_USER', 'admin'));
+    $domain = (string) dashboard_config('DASHBOARD_DOMAIN', 'serverctl');
+    $issuer = 'serverctl (' . ($domain !== '' ? $domain : 'dashboard') . ')';
+    dashboard_json_response([
+        'status' => 'success',
+        'data' => [
+            'secret' => $secret,
+            'uri' => dashboard_totp_uri($secret, $user, $issuer),
+            'issuer' => $issuer,
+            'user' => $user,
+        ],
+    ]);
+}
+
 $requires_confirmation = in_array($action, [
-    'nginx-restart', 'firewall-reload', 'backup-all', 'backup-delete', 'update-check',
-    'backup-restore', 'website-remove', 'database-remove', 'bot-protection-set',
-    'cron-add-website', 'cron-edit-website', 'cron-enable', 'cron-disable', 'cron-run', 'cron-delete',
+    'nginx-restart', 'nginx-global-set', 'firewall-reload', 'firewall-add', 'firewall-remove',
+    'backup-all', 'backup-delete', 'backup-restore',
+    'website-add', 'website-root', 'website-remove', 'website-php-set', 'website-csp-set', 'website-nginx-set', 'website-access-set',
+    'ssl-enable', 'database-create', 'database-remove',
+    'sftp-enable', 'sftp-disable', 'sftp-password',
+    'update-check', 'update-security', 'update-all', 'update-serverctl',
+    'password-change', 'totp-enable', 'totp-disable', 'dashboard-config-set', 'serverctl-config-set',
+    'bot-protection-set', 'cron-add-website', 'cron-edit-website', 'cron-enable', 'cron-disable', 'cron-run', 'cron-delete',
 ], true);
 if ($requires_confirmation && (string) ($_POST['confirmed'] ?? '') !== '1') {
     dashboard_json_response(['status' => 'error', 'message' => 'Confirmation is required for this action.'], 409);
 }
 
-$arguments = match ($action) {
-    'bot-protection-set' => [$action, $provider, $site_key, '--secret-stdin'],
-    'cron-add-website' => [$action, $website, $schedule, $script, $description, $enabled],
-    'cron-edit-website' => [$action, $target, $website, $schedule, $script, $description, $enabled],
-    default => ($target === '' ? [$action] : [$action, $target]),
-};
-$stdin_input = $action === 'bot-protection-set' ? $secret : null;
-$audit_target = match ($action) {
-    'bot-protection-set' => $provider,
-    'cron-add-website' => $website,
-    default => $target,
-};
+$key_param = trim((string) ($_POST['key'] ?? ''));
+$requires_reauth = in_array($action, [
+    'website-remove', 'database-remove', 'backup-delete', 'backup-restore',
+    'firewall-remove', 'update-security', 'update-all', 'update-serverctl',
+    'password-change', 'totp-enable', 'totp-disable',
+], true) || ($action === 'dashboard-config-set' && $key_param === 'read-only');
+
+if ($requires_reauth && !dashboard_verify_current_password($current_password)) {
+    dashboard_audit($action, 'REAUTH_FAILED', $target);
+    dashboard_json_response(['status' => 'error', 'message' => 'Current Dashboard password verification failed.'], 403);
+}
+
+$provider = (string) ($_POST['provider'] ?? '');
+$site_key = (string) ($_POST['site_key'] ?? '');
+$secret = (string) ($_POST['secret'] ?? '');
+$website = trim((string) ($_POST['website'] ?? ''));
+$schedule = trim((string) ($_POST['schedule'] ?? ''));
+$script = trim((string) ($_POST['script'] ?? ''));
+$description = trim((string) ($_POST['description'] ?? ''));
+$enabled = (string) ($_POST['enabled'] ?? 'yes');
+$php_version = trim((string) ($_POST['php_version'] ?? ''));
+$folder = trim((string) ($_POST['folder'] ?? ''));
+$value_param = trim((string) ($_POST['value'] ?? ''));
+$policy_param = trim((string) ($_POST['policy'] ?? ''));
+$mode_param = trim((string) ($_POST['mode'] ?? ''));
+$cidr_param = trim((string) ($_POST['cidr'] ?? ''));
+$email_param = trim((string) ($_POST['email'] ?? ''));
+$port_param = trim((string) ($_POST['port'] ?? ''));
+$protocol_param = trim((string) ($_POST['protocol'] ?? 'tcp'));
+$source_param = trim((string) ($_POST['source'] ?? 'any'));
+
+$stdin_input = null;
+$cli_action = $action;
+$audit_target = $target;
+
 try {
+    if ($action === 'password-change') {
+        $new_password = (string) ($_POST['new_password'] ?? '');
+        $confirm_password = (string) ($_POST['confirm_password'] ?? '');
+        if (strlen($new_password) < 10 || strlen($new_password) > 128) {
+            throw new RuntimeException('New password must be between 10 and 128 characters.');
+        }
+        if (!hash_equals($new_password, $confirm_password)) {
+            throw new RuntimeException('New password and confirmation do not match.');
+        }
+        $cli_action = 'password-set';
+        $arguments = ['password-set', '--hash-stdin'];
+        $stdin_input = password_hash($new_password, PASSWORD_DEFAULT);
+        $audit_target = 'dashboard-password';
+    } elseif ($action === 'totp-enable') {
+        $pending = $_SESSION['pending_totp_setup'] ?? null;
+        if (!is_array($pending) || (int) ($pending['expires'] ?? 0) < time() || !isset($pending['secret'])) {
+            throw new RuntimeException('2FA setup session expired. Click Generate Secret again.');
+        }
+        $totp_code = trim((string) ($_POST['totp_code'] ?? ''));
+        $pending_secret = (string) $pending['secret'];
+        if (!dashboard_totp_verify($pending_secret, $totp_code, 1)) {
+            throw new RuntimeException('Invalid 6-digit authenticator code.');
+        }
+        $cli_action = 'totp-set';
+        $arguments = ['totp-set', '1', '--secret-stdin'];
+        $stdin_input = $pending_secret;
+        $audit_target = 'enable';
+    } elseif ($action === 'totp-disable') {
+        $cli_action = 'totp-set';
+        $arguments = ['totp-set', '0', '--secret-stdin'];
+        $stdin_input = '';
+        $audit_target = 'disable';
+    } else {
+        $arguments = match ($action) {
+            'bot-protection-set' => ['bot-protection-set', $provider, $site_key, '--secret-stdin'],
+            'cron-add-website' => ['cron-add-website', $website, $schedule, $script, $description, $enabled],
+            'cron-edit-website' => ['cron-edit-website', $target, $website, $schedule, $script, $description, $enabled],
+            'website-add' => ['website-add', $target, $php_version, $folder],
+            'website-root' => ['website-root', $target, $folder],
+            'website-php-set' => ['website-php-set', $target, $php_version],
+            'website-csp-set' => ['website-csp-set', $target, '--stdin'],
+            'website-nginx-set' => ['website-nginx-set', $target, $key_param, $value_param],
+            'website-access-set' => $mode_param === 'clear' ? ['website-access-set', $target, 'clear'] : ['website-access-set', $target, $mode_param, $cidr_param],
+            'ssl-enable' => $email_param === '' ? ['ssl-enable', $target] : ['ssl-enable', $target, $email_param],
+            'nginx-global-set' => ['nginx-global-set', $key_param, $value_param],
+            'firewall-add' => ['firewall-add', $port_param, $protocol_param, $source_param === '' ? 'any' : $source_param],
+            'dashboard-config-set' => ['dashboard-config-set', $key_param, $value_param],
+            'serverctl-config-set' => ['serverctl-config-set', $key_param, $value_param],
+            default => ($target === '' ? [$action] : [$action, $target]),
+        };
+        if ($action === 'bot-protection-set') {
+            $stdin_input = $secret;
+            $audit_target = $provider;
+        } elseif ($action === 'website-csp-set') {
+            $stdin_input = $policy_param;
+        } elseif ($action === 'cron-add-website') {
+            $audit_target = $website;
+        } elseif ($action === 'nginx-global-set' || $action === 'dashboard-config-set' || $action === 'serverctl-config-set') {
+            $audit_target = $key_param . '=' . $value_param;
+        } elseif ($action === 'firewall-add') {
+            $audit_target = $port_param . '/' . $protocol_param . '@' . ($source_param === '' ? 'any' : $source_param);
+        }
+    }
+
     $result = dashboard_command('action', $arguments, true, $stdin_input);
     $success = $result['code'] === 0;
     dashboard_audit($action, $success ? 'SUCCESS' : 'FAILED', $audit_target);
     if (!$success) {
-        dashboard_json_response(['status' => 'error', 'message' => 'The requested action failed.', 'output' => trim($result['stderr'])], 422);
+        $err_msg = trim($result['stderr']) !== '' ? trim($result['stderr']) : 'The requested action failed.';
+        dashboard_json_response(['status' => 'error', 'message' => $err_msg, 'output' => trim($result['stderr'])], 422);
     }
-    dashboard_json_response(['status' => 'success', 'message' => 'Action completed.', 'output' => trim($result['stdout'])]);
+    if ($action === 'totp-enable') {
+        unset($_SESSION['pending_totp_setup']);
+    }
+
+    $stdout = trim($result['stdout']);
+    $response = ['status' => 'success', 'message' => 'Action completed.', 'output' => $stdout];
+    if (preg_match('/^JOB_ID=([0-9]{8}-[0-9]{6}-[0-9]{4,9})$/m', $stdout, $m)) {
+        $response['job_id'] = $m[1];
+        $response['message'] = 'Background job started.';
+    }
+    if (in_array($action, ['website-add', 'database-create', 'sftp-enable', 'sftp-password'], true)) {
+        $creds = [];
+        foreach (preg_split('/\r?\n/', $stdout) ?: [] as $line) {
+            if (preg_match('/^(Database|SFTP User|User|Password|Host|Port|Path):\s*(.+)$/', trim($line), $cm)) {
+                $creds[$cm[1]] = trim($cm[2]);
+            }
+        }
+        if ($creds !== []) {
+            $response['credentials'] = $creds;
+        }
+    }
+    dashboard_json_response($response);
 } catch (Throwable $exception) {
     dashboard_audit($action, 'REJECTED', $audit_target);
     dashboard_json_response(['status' => 'error', 'message' => $exception->getMessage()], 422);

@@ -21,17 +21,31 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     if ($provided_csrf === '' || !hash_equals($csrf, $provided_csrf)) {
         $error = 'Your login form expired. Please try again.';
     }
-    $username = trim((string) ($_POST['username'] ?? ''));
-    $password = (string) ($_POST['password'] ?? '');
-    $bot_token = (string) ($_POST['bot_token'] ?? '');
-    if ($error === '' && dashboard_login($username, $password, $bot_token)) {
-        header('Location: index.php');
-        exit;
-    }
-    if ($error === '') {
-        $error = dashboard_is_configured() ? 'Invalid credentials or temporary login lock.' : 'Dashboard is not configured yet.';
+    $step = (string) ($_POST['step'] ?? 'credentials');
+    if ($error === '' && $step === 'cancel_2fa') {
+        unset($_SESSION['pending_2fa']);
+    } elseif ($error === '' && $step === 'totp') {
+        $totp_code = trim((string) ($_POST['totp_code'] ?? ''));
+        if (dashboard_login_verify_2fa($totp_code)) {
+            header('Location: index.php');
+            exit;
+        }
+        $error = 'Invalid or expired 2FA verification code.';
+    } elseif ($error === '') {
+        $username = trim((string) ($_POST['username'] ?? ''));
+        $password = (string) ($_POST['password'] ?? '');
+        $bot_token = (string) ($_POST['bot_token'] ?? '');
+        $login_result = dashboard_login($username, $password, $bot_token);
+        if ($login_result === 'ok') {
+            header('Location: index.php');
+            exit;
+        }
+        if ($login_result !== '2fa_required') {
+            $error = dashboard_is_configured() ? 'Invalid credentials or temporary login lock.' : 'Dashboard is not configured yet.';
+        }
     }
 }
+$pending_2fa = dashboard_has_pending_2fa();
 ?><!doctype html>
 <html lang="en">
 <head>
@@ -39,18 +53,33 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <title>Web Server Manager — Login</title>
     <link rel="stylesheet" href="assets/css/dashboard.css">
-    <?php if ($bot_enabled && $bot_provider === 'recaptcha_v3'): ?><script src="https://www.google.com/recaptcha/api.js?render=<?= h($bot_site_key) ?>" defer></script><?php endif; ?>
-    <?php if ($bot_enabled && $bot_provider === 'turnstile'): ?><script src="https://challenges.cloudflare.com/turnstile/v0/api.js" async defer></script><?php endif; ?>
+    <?php if (!$pending_2fa && $bot_enabled && $bot_provider === 'recaptcha_v3'): ?><script src="https://www.google.com/recaptcha/api.js?render=<?= h($bot_site_key) ?>" defer></script><?php endif; ?>
+    <?php if (!$pending_2fa && $bot_enabled && $bot_provider === 'turnstile'): ?><script src="https://challenges.cloudflare.com/turnstile/v0/api.js" async defer></script><?php endif; ?>
 </head>
-<body class="login-page" data-bot-provider="<?= h($bot_enabled ? $bot_provider : 'none') ?>" data-bot-site-key="<?= h($bot_site_key) ?>">
+<body class="login-page" data-bot-provider="<?= h((!$pending_2fa && $bot_enabled) ? $bot_provider : 'none') ?>" data-bot-site-key="<?= h($bot_site_key) ?>">
 <main class="login-card" aria-labelledby="login-title">
     <div class="brand-mark">WS</div>
     <p class="eyebrow">WEB SERVER MANAGER · v<?= h(SERVERCTL_VERSION) ?></p>
-    <h1 id="login-title">Sign in to Dashboard</h1>
-    <p class="muted">Secure server operations console</p>
+    <h1 id="login-title"><?= $pending_2fa ? 'Two-Factor Verification' : 'Sign in to Dashboard' ?></h1>
+    <p class="muted"><?= $pending_2fa ? 'Enter the 6-digit code from your authenticator app' : 'Secure server operations console' ?></p>
     <?php if ($error !== ''): ?><div class="alert alert-danger" role="alert"><?= h($error) ?></div><?php endif; ?>
+    <?php if ($pending_2fa): ?>
+    <form method="post" autocomplete="off">
+        <input type="hidden" name="csrf_token" value="<?= h($csrf) ?>">
+        <input type="hidden" name="step" value="totp">
+        <label for="totp_code">Authenticator Code</label>
+        <input id="totp_code" name="totp_code" type="text" inputmode="numeric" pattern="[0-9]{6}" maxlength="6" required autocomplete="one-time-code" placeholder="000000" autofocus>
+        <button class="button button-primary button-wide" type="submit">Verify &amp; Sign in</button>
+    </form>
+    <form method="post" class="login-secondary-form">
+        <input type="hidden" name="csrf_token" value="<?= h($csrf) ?>">
+        <input type="hidden" name="step" value="cancel_2fa">
+        <button class="button button-ghost button-wide" type="submit">Back to Login</button>
+    </form>
+    <?php else: ?>
     <form method="post" autocomplete="off" data-login-form>
         <input type="hidden" name="csrf_token" value="<?= h($csrf) ?>">
+        <input type="hidden" name="step" value="credentials">
         <input type="hidden" name="bot_token" data-bot-token value="">
         <label for="username">Username</label>
         <input id="username" name="username" type="text" required maxlength="64" autocomplete="username" autofocus>
@@ -60,6 +89,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         <?php if ($bot_enabled): ?><div class="alert alert-danger login-bot-error" data-bot-error hidden role="alert"></div><?php endif; ?>
         <button class="button button-primary button-wide" type="submit">Log in</button>
     </form>
+    <?php endif; ?>
     <p class="login-footnote">Protected sessions and administrative audit logging are enabled.</p>
 </main>
 <script src="assets/js/login.js" defer></script>

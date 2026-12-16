@@ -7,7 +7,9 @@ dashboard_security_headers();
 dashboard_require_login();
 $csrf = dashboard_csrf_token();
 $user = (string) ($_SESSION['user'] ?? 'admin');
-$session_timeout_minutes = (int) round(max(300, min(7200, (int) dashboard_config('DASHBOARD_SESSION_TIMEOUT', '1800'))) / 60);
+$session_timeout_seconds = max(300, min(7200, (int) dashboard_config('DASHBOARD_SESSION_TIMEOUT', '1800')));
+$session_timeout_minutes = (int) round($session_timeout_seconds / 60);
+$read_only = dashboard_config('DASHBOARD_READ_ONLY', '0') === '1';
 ?><!doctype html>
 <html lang="en">
 <head>
@@ -16,7 +18,7 @@ $session_timeout_minutes = (int) round(max(300, min(7200, (int) dashboard_config
     <title>Web Server Manager</title>
     <link rel="stylesheet" href="assets/css/dashboard.css">
 </head>
-<body data-api-url="api/index.php" data-csrf-token="<?= h($csrf) ?>">
+<body data-api-url="api/index.php" data-csrf-token="<?= h($csrf) ?>" data-read-only="<?= $read_only ? '1' : '0' ?>">
 <div class="app-shell">
     <aside class="sidebar" id="sidebar">
         <div class="sidebar-brand">
@@ -31,6 +33,7 @@ $session_timeout_minutes = (int) round(max(300, min(7200, (int) dashboard_config
             <a class="nav-item" href="#nginx" data-section="nginx"><span class="nav-icon">N</span>Nginx</a>
             <a class="nav-item" href="#php-fpm" data-section="php-fpm"><span class="nav-icon">P</span>PHP-FPM</a>
             <a class="nav-item" href="#mariadb" data-section="mariadb"><span class="nav-icon">◆</span>MariaDB</a>
+            <a class="nav-item" href="#sftp" data-section="sftp"><span class="nav-icon">⇄</span>SFTP Users</a>
             <a class="nav-item" href="#ssl" data-section="ssl"><span class="nav-icon">◇</span>SSL Certificates</a>
             <p class="nav-label">Administration</p>
             <a class="nav-item" href="#firewall" data-section="firewall"><span class="nav-icon">⚿</span>Firewall</a>
@@ -39,6 +42,7 @@ $session_timeout_minutes = (int) round(max(300, min(7200, (int) dashboard_config
             <a class="nav-item" href="#cron" data-section="cron"><span class="nav-icon">◷</span>Cron Jobs</a>
             <a class="nav-item" href="#backup" data-section="backup"><span class="nav-icon">▣</span>Backup</a>
             <a class="nav-item" href="#updates" data-section="updates"><span class="nav-icon">↻</span>System Update</a>
+            <a class="nav-item" href="#jobs" data-section="jobs"><span class="nav-icon">⚡</span>Background Jobs</a>
             <a class="nav-item" href="#settings" data-section="settings"><span class="nav-icon">⚙</span>Settings</a>
         </nav>
         <div class="sidebar-footer">
@@ -52,12 +56,13 @@ $session_timeout_minutes = (int) round(max(300, min(7200, (int) dashboard_config
     <div class="main-column">
         <header class="topbar">
             <button class="menu-toggle" type="button" aria-label="Toggle navigation" data-sidebar-toggle>☰</button>
-            <div><p class="eyebrow">CONTROL PANEL · v<?= h(SERVERCTL_VERSION) ?></p><h1 id="page-title">Dashboard Overview</h1></div>
+            <div><p class="eyebrow">CONTROL PANEL · v<?= h(SERVERCTL_VERSION) ?><?= $read_only ? ' · READ-ONLY' : '' ?></p><h1 id="page-title">Dashboard Overview</h1></div>
             <div class="topbar-actions"><span class="user-chip"><span class="user-dot"></span><?= h($user) ?></span><button class="button button-ghost" type="button" data-refresh>Refresh now</button></div>
         </header>
 
         <main class="content" id="dashboard">
             <div class="page-intro"><div><p class="muted">Live server health and operations</p></div><span class="last-updated" data-last-updated>Waiting for status…</span></div>
+            <?php if ($read_only): ?><div class="alert alert-warning">Dashboard is in Read-Only mode. Changes are disabled until turned off via CLI: <code>sudo serverctl dashboard read-only off</code></div><?php endif; ?>
             <div class="alert-list" data-alerts></div>
 
             <section class="dashboard-section is-visible" data-panel="dashboard">
@@ -86,7 +91,59 @@ $session_timeout_minutes = (int) round(max(300, min(7200, (int) dashboard_config
                 </div>
             </section>
 
-            <section class="dashboard-section" data-panel="websites"><div class="section-heading"><div><h2>Websites</h2><p class="muted">Registered websites, PHP versions and certificate state.</p></div></div><section class="panel"><div class="table-wrap"><table><thead><tr><th>Domain</th><th>Status</th><th>HTTPS</th><th>PHP</th><th>SSL days</th><th>Document root</th></tr></thead><tbody data-websites><tr><td colspan="6" class="empty-state">Loading…</td></tr></tbody></table></div></section></section>
+            <section class="dashboard-section" data-panel="websites">
+                <div class="section-heading"><div><h2>Websites</h2><p class="muted">Create, configure, and remove isolated websites with per-site PHP-FPM pools and SFTP accounts.</p></div><button class="button button-ghost" type="button" data-websites-refresh>Refresh</button></div>
+                <div class="two-column">
+                    <section class="panel">
+                        <div class="panel-heading"><div><h3>Registered websites</h3><p class="muted">Select Manage to configure PHP, document root, Nginx limits, CSP, or access rules.</p></div></div>
+                        <div class="table-wrap"><table><thead><tr><th>Domain</th><th>Status</th><th>HTTPS</th><th>PHP</th><th>SSL days</th><th>Document root</th><th>Actions</th></tr></thead><tbody data-websites><tr><td colspan="7" class="empty-state">Loading…</td></tr></tbody></table></div>
+                    </section>
+                    <section class="panel">
+                        <h3>Add Website</h3>
+                        <p class="muted">Creates an isolated Linux user, PHP-FPM pool, Nginx site, and chrooted SFTP account.</p>
+                        <form class="stack-form" data-website-add-form>
+                            <label>Domain, localhost, or IPv4<input type="text" data-website-add-domain maxlength="253" required placeholder="example.com"></label>
+                            <label>PHP version<select data-website-add-php></select></label>
+                            <label>Web folder under public/ (optional)<input type="text" data-website-add-folder maxlength="128" placeholder="blank = public/"></label>
+                            <div><button class="button button-primary" type="submit">Create Website</button></div>
+                        </form>
+                    </section>
+                </div>
+                <section class="panel section-spacer" data-website-manage hidden>
+                    <div class="panel-heading"><div><h3 data-website-manage-title>Manage Website</h3><p class="muted" data-website-manage-meta>—</p></div><button class="button button-secondary" type="button" data-website-manage-close>Close</button></div>
+                    <div class="action-grid">
+                        <form class="stack-form sub-panel" data-website-root-form>
+                            <h4>Document Root &amp; PHP</h4>
+                            <label>Web folder under public/<input type="text" data-wm-folder maxlength="128" placeholder="blank = public/"></label>
+                            <div><button class="button button-secondary" type="submit">Update Document Root</button></div>
+                        </form>
+                        <form class="stack-form sub-panel" data-website-php-form>
+                            <h4>PHP Version</h4>
+                            <label>Assigned PHP-FPM version<select data-wm-php></select></label>
+                            <div><button class="button button-secondary" type="submit">Switch PHP Version</button></div>
+                        </form>
+                        <form class="stack-form sub-panel" data-website-nginx-form>
+                            <h4>Per-Site Nginx Settings</h4>
+                            <label>Upload limit (e.g. 32m, 128m)<div class="inline-field"><input type="text" data-wm-upload maxlength="8" placeholder="32m"><button class="button button-secondary" type="button" data-wm-save-nginx="upload-limit">Save</button></div></label>
+                            <label>Rate limit burst (1–100)<div class="inline-field"><input type="number" min="1" max="100" data-wm-rate placeholder="40"><button class="button button-secondary" type="button" data-wm-save-nginx="rate-limit">Save</button></div></label>
+                            <label>Static asset cache<div class="inline-field"><select data-wm-cache><option value="off">Off</option><option value="on">On (7 days)</option></select><button class="button button-secondary" type="button" data-wm-save-nginx="static-cache">Save</button></div></label>
+                        </form>
+                        <form class="stack-form sub-panel" data-website-access-form>
+                            <h4>IP Access Rules</h4>
+                            <p class="muted">Current mode: <strong data-wm-access-mode>open</strong></p>
+                            <label>Action<select data-wm-access-action><option value="allow">Allow-only IP/CIDR</option><option value="deny">Deny IP/CIDR</option><option value="clear">Clear rules (open access)</option></select></label>
+                            <label data-wm-access-cidr-wrap>IP or CIDR<input type="text" data-wm-access-cidr maxlength="64" placeholder="203.0.113.10 or 192.168.1.0/24"></label>
+                            <div><button class="button button-secondary" type="submit">Apply Access Rule</button></div>
+                        </form>
+                    </div>
+                    <form class="stack-form sub-panel section-spacer" data-website-csp-form>
+                        <h4>Content-Security-Policy</h4>
+                        <label>CSP Header Value<input type="text" data-wm-csp maxlength="1024" required></label>
+                        <div><button class="button button-secondary" type="submit">Update CSP</button></div>
+                    </form>
+                </section>
+            </section>
+
             <section class="dashboard-section" data-panel="cron">
                 <div class="section-heading"><div><h2>Cron Jobs</h2><p class="muted">Validated, ID-based scheduled tasks. Website jobs run as the website owner.</p></div><span class="health-badge" data-cron-service>Unknown</span></div>
                 <div class="status-grid status-grid-four summary-cards cron-summary">
@@ -97,13 +154,13 @@ $session_timeout_minutes = (int) round(max(300, min(7200, (int) dashboard_config
                 </div>
                 <div class="two-column cron-layout">
                     <section class="panel">
-                        <div class="panel-heading"><div><h3>Managed jobs</h3><p class="muted">Run, pause, inspect or remove a job by its trusted ID.</p></div><button class="button button-ghost" type="button" data-cron-refresh>Refresh</button></div>
+                        <div class="panel-heading"><div><h3>Managed jobs</h3><p class="muted">Run, pause, inspect or remove a website job by its trusted ID.</p></div><button class="button button-ghost" type="button" data-cron-refresh>Refresh</button></div>
                         <div class="table-wrap"><table><thead><tr><th>ID</th><th>User</th><th>Schedule</th><th>Status</th><th>Last run</th><th>Actions</th></tr></thead><tbody data-cron-jobs><tr><td colspan="6" class="empty-state">Loading…</td></tr></tbody></table></div>
                     </section>
                     <section class="panel cron-form-panel">
                         <h3 data-cron-form-title>Add Website Cron Job</h3>
                         <p class="muted">The command is generated from the selected website and script filename.</p>
-                        <form data-cron-form>
+                        <form class="stack-form" data-cron-form>
                             <input type="hidden" data-cron-edit-id value="">
                             <label>Website<input type="text" data-cron-website maxlength="253" required placeholder="example.com"></label>
                             <label>Schedule<select data-cron-schedule><option value="* * * * *">Every Minute</option><option value="*/5 * * * *" selected>Every 5 Minutes</option><option value="*/10 * * * *">Every 10 Minutes</option><option value="*/15 * * * *">Every 15 Minutes</option><option value="*/30 * * * *">Every 30 Minutes</option><option value="0 * * * *">Every Hour</option><option value="0 0 * * *">Every Day</option><option value="0 0 * * 0">Every Week</option><option value="0 0 1 * *">Every Month</option><option value="custom">Custom Cron Expression</option></select><input type="text" data-cron-custom-schedule maxlength="100" placeholder="*/5 * * * *" hidden></label>
@@ -120,39 +177,252 @@ $session_timeout_minutes = (int) round(max(300, min(7200, (int) dashboard_config
                     <pre class="log-viewer" data-cron-logs>No log entries.</pre>
                 </section>
             </section>
-            <section class="dashboard-section" data-panel="nginx"><div class="section-heading"><div><h2>Nginx</h2><p class="muted">Configuration and service controls.</p></div></div><div class="action-grid"><div class="panel"><h3>Service status</h3><p class="large-status" data-section-service="nginx">—</p><button class="button button-secondary" type="button" data-action="nginx-reload">Reload Nginx</button><button class="button button-danger" type="button" data-action="nginx-restart" data-confirm="This will briefly interrupt connections. Continue?">Restart Nginx</button></div><div class="panel"><h3>Safe operation</h3><p class="muted">Every reload validates the Nginx configuration first. Administrative actions are confirmed, CSRF-protected and audited.</p></div></div></section>
-            <section class="dashboard-section" data-panel="php-fpm"><div class="section-heading"><div><h2>PHP-FPM</h2><p class="muted">Runtime service status and default version.</p></div></div><div class="panel"><div class="detail-row"><span>Default version</span><strong data-php-version>—</strong></div><div class="detail-row"><span>Service</span><strong data-section-service="php_fpm">—</strong></div></div></section>
-            <section class="dashboard-section" data-panel="mariadb"><div class="section-heading"><div><h2>MariaDB</h2><p class="muted">Database service health. Credentials are never displayed.</p></div></div><div class="panel"><div class="detail-row"><span>Service</span><strong data-section-service="mariadb">—</strong></div><div class="detail-row"><span>Registered databases</span><strong>Use CLI database list</strong></div></div></section>
-            <section class="dashboard-section" data-panel="ssl"><div class="section-heading"><div><h2>SSL Certificates</h2><p class="muted">Certificate coverage and expiry warnings.</p></div></div><div class="panel"><div class="detail-row"><span>HTTPS websites</span><strong data-summary="websites.https">—</strong></div><div class="detail-row"><span>Expiring within 30 days</span><strong data-summary="websites.ssl_expiring">—</strong></div></div></section>
-            <section class="dashboard-section" data-panel="firewall"><div class="section-heading"><div><h2>Firewall</h2><p class="muted">Changes require confirmation and administrator access.</p></div></div><div class="action-grid"><div class="panel"><h3>Status</h3><p class="large-status" data-section-service="firewall">—</p><button class="button button-secondary" type="button" data-action="firewall-reload" data-confirm="Reload the firewall configuration?">Reload Firewall</button></div><div class="panel"><h3>Protection</h3><p class="muted">The Dashboard does not expose a one-click disable control.</p></div></div></section>
-            <section class="dashboard-section" data-panel="logs"><div class="section-heading"><div><h2>Logs</h2><p class="muted">Output is escaped before rendering.</p></div></div><section class="panel"><div class="toolbar"><label>Source <select data-log-type><option value="nginx-error">Nginx error</option><option value="nginx-access">Nginx access</option><option value="audit">Audit</option><option value="login">Login</option><option value="system">System</option></select></label><button class="button button-secondary" type="button" data-load-logs>Load last 100</button></div><pre class="log-viewer" data-logs>Choose a log source to load it.</pre></section></section>
-            <section class="dashboard-section" data-panel="backup">
-                <div class="section-heading"><div><h2>Backup</h2><p class="muted">Create and manage server backup archives.</p></div><button class="button button-ghost" type="button" data-backup-refresh>Refresh</button></div>
+
+            <section class="dashboard-section" data-panel="nginx">
+                <div class="section-heading"><div><h2>Nginx</h2><p class="muted">Service controls and validated global settings. Manual free-form editing remains CLI-only.</p></div><button class="button button-ghost" type="button" data-nginx-refresh>Refresh</button></div>
+                <div class="action-grid">
+                    <div class="panel">
+                        <h3>Service status</h3>
+                        <p class="large-status" data-section-service="nginx">—</p>
+                        <dl class="info-list">
+                            <div><dt>Version</dt><dd data-nginx-info="version">—</dd></div>
+                            <div><dt>Config test</dt><dd data-nginx-info="config_valid">—</dd></div>
+                            <div><dt>HTTP/2</dt><dd data-nginx-info="http2">—</dd></div>
+                            <div><dt>HTTP/3</dt><dd data-nginx-info="http3">—</dd></div>
+                        </dl>
+                        <div class="button-row"><button class="button button-secondary" type="button" data-action="nginx-reload">Reload Nginx</button><button class="button button-danger" type="button" data-action="nginx-restart" data-confirm="This will briefly interrupt connections. Continue?">Restart Nginx</button></div>
+                    </div>
+                    <div class="panel">
+                        <h3>Global Tuning</h3>
+                        <p class="muted">Every change is staged, tested with <code>nginx -t</code>, backed up, and rolled back on error.</p>
+                        <div class="stack-form">
+                            <label>Worker processes (<code>auto</code> or 1–64)<div class="inline-field"><input type="text" data-nginx-global="worker_processes" placeholder="auto"><button class="button button-secondary" type="button" data-nginx-save="worker_processes">Save</button></div></label>
+                            <label>Worker connections (128–65535)<div class="inline-field"><input type="number" min="128" max="65535" data-nginx-global="worker_connections" placeholder="768"><button class="button button-secondary" type="button" data-nginx-save="worker_connections">Save</button></div></label>
+                            <label>Keepalive timeout (seconds, 1–300)<div class="inline-field"><input type="number" min="1" max="300" data-nginx-global="keepalive_timeout" placeholder="75"><button class="button button-secondary" type="button" data-nginx-save="keepalive_timeout">Save</button></div></label>
+                            <label>Client max body size (e.g. 32m)<div class="inline-field"><input type="text" data-nginx-global="client_max_body_size" placeholder="32m"><button class="button button-secondary" type="button" data-nginx-save="client_max_body_size">Save</button></div></label>
+                            <label>Gzip compression<div class="inline-field"><select data-nginx-global="gzip"><option value="on">On</option><option value="off">Off</option></select><button class="button button-secondary" type="button" data-nginx-save="gzip">Save</button></div></label>
+                            <label>Client body timeout (seconds, 1–300)<div class="inline-field"><input type="number" min="1" max="300" data-nginx-global="client_body_timeout" placeholder="60"><button class="button button-secondary" type="button" data-nginx-save="client_body_timeout">Save</button></div></label>
+                            <label>Client header timeout (seconds, 1–300)<div class="inline-field"><input type="number" min="1" max="300" data-nginx-global="client_header_timeout" placeholder="60"><button class="button button-secondary" type="button" data-nginx-save="client_header_timeout">Save</button></div></label>
+                            <label>Send timeout (seconds, 1–300)<div class="inline-field"><input type="number" min="1" max="300" data-nginx-global="send_timeout" placeholder="60"><button class="button button-secondary" type="button" data-nginx-save="send_timeout">Save</button></div></label>
+                        </div>
+                    </div>
+                </div>
+            </section>
+
+            <section class="dashboard-section" data-panel="php-fpm">
+                <div class="section-heading"><div><h2>PHP-FPM</h2><p class="muted">Runtime service status and default PHP version for new websites.</p></div></div>
+                <div class="action-grid">
+                    <div class="panel">
+                        <h3>Runtime Status</h3>
+                        <div class="detail-row"><span>Default version</span><strong data-php-version>—</strong></div>
+                        <div class="detail-row"><span>Installed versions</span><strong data-php-installed>—</strong></div>
+                        <div class="detail-row"><span>Service</span><strong data-section-service="php_fpm">—</strong></div>
+                    </div>
+                    <div class="panel">
+                        <h3>Default PHP Version</h3>
+                        <p class="muted">Used when creating new websites. Existing sites keep their assigned version until changed in Websites.</p>
+                        <form class="stack-form" data-default-php-form>
+                            <label>Default PHP version<select data-default-php-select></select></label>
+                            <div><button class="button button-primary" type="submit">Save Default PHP</button></div>
+                        </form>
+                    </div>
+                </div>
+            </section>
+
+            <section class="dashboard-section" data-panel="mariadb">
+                <div class="section-heading"><div><h2>MariaDB</h2><p class="muted">Create and manage isolated MariaDB databases. Passwords are shown once on creation and never stored.</p></div><button class="button button-ghost" type="button" data-databases-refresh>Refresh</button></div>
+                <div class="two-column">
+                    <section class="panel">
+                        <div class="panel-heading"><div><h3>Registered databases</h3><p class="muted">Service: <strong data-section-service="mariadb">—</strong></p></div></div>
+                        <div class="table-wrap"><table><thead><tr><th>Database</th><th>User</th><th>Created</th><th>Actions</th></tr></thead><tbody data-databases><tr><td colspan="4" class="empty-state">Loading…</td></tr></tbody></table></div>
+                    </section>
+                    <section class="panel">
+                        <h3>Create Database</h3>
+                        <p class="muted">Creates a utf8mb4 database and a dedicated localhost-only user with a generated 32-character password.</p>
+                        <form class="stack-form" data-db-create-form>
+                            <label>Database name (letters, numbers, underscore)<input type="text" data-db-create-name maxlength="48" required pattern="[A-Za-z][A-Za-z0-9_]{0,47}" placeholder="app_production"></label>
+                            <div><button class="button button-primary" type="submit">Create Database</button></div>
+                        </form>
+                    </section>
+                </div>
+            </section>
+
+            <section class="dashboard-section" data-panel="sftp">
+                <div class="section-heading"><div><h2>SFTP Users</h2><p class="muted">Per-website chrooted SFTP accounts. Passwords are shown once and never stored.</p></div><button class="button button-ghost" type="button" data-sftp-refresh>Refresh</button></div>
                 <section class="panel">
-                    <p class="muted">The backup archive includes the registered server state and configuration. Restore remains available from the CLI after review.</p>
-                    <button class="button button-secondary" type="button" data-action="backup-all" data-confirm="Create a full server backup now?">Create full backup</button>
+                    <div class="table-wrap"><table><thead><tr><th>Website</th><th>User</th><th>Status</th><th>Port</th><th>Root</th><th>Actions</th></tr></thead><tbody data-sftp-list><tr><td colspan="6" class="empty-state">Loading…</td></tr></tbody></table></div>
+                </section>
+            </section>
+
+            <section class="dashboard-section" data-panel="ssl">
+                <div class="section-heading"><div><h2>SSL Certificates</h2><p class="muted">Issue Let's Encrypt HTTPS certificates and monitor certificate expiry.</p></div><button class="button button-ghost" type="button" data-ssl-refresh>Refresh</button></div>
+                <div class="two-column">
+                    <section class="panel">
+                        <div class="panel-heading"><div><h3>Website Certificates</h3><p class="muted">HTTPS enabled: <strong data-summary="websites.https">—</strong> · Expiring ≤30d: <strong data-summary="websites.ssl_expiring">—</strong></p></div></div>
+                        <div class="table-wrap"><table><thead><tr><th>Domain</th><th>HTTPS</th><th>Days Left</th></tr></thead><tbody data-ssl-list><tr><td colspan="3" class="empty-state">Loading…</td></tr></tbody></table></div>
+                    </section>
+                    <section class="panel">
+                        <h3>Enable Let's Encrypt SSL</h3>
+                        <p class="muted">Runs Certbot in the background via a tracked job so DNS/ACME checks never time out.</p>
+                        <form class="stack-form" data-ssl-enable-form>
+                            <label>Website domain<select data-ssl-domain></select></label>
+                            <label>Let's Encrypt email (optional)<input type="email" data-ssl-email maxlength="128" placeholder="admin@example.com"></label>
+                            <div><button class="button button-primary" type="submit">Request HTTPS Certificate</button></div>
+                        </form>
+                    </section>
+                </div>
+            </section>
+
+            <section class="dashboard-section" data-panel="firewall">
+                <div class="section-heading"><div><h2>Firewall</h2><p class="muted">Manage UFW rules safely. SSH and Dashboard port rules are protected against deletion from the web UI.</p></div><button class="button button-ghost" type="button" data-firewall-refresh>Refresh</button></div>
+                <div class="two-column">
+                    <section class="panel">
+                        <div class="panel-heading"><div><h3>UFW Rules</h3><p class="muted">Status: <strong data-section-service="firewall">—</strong></p></div><button class="button button-secondary" type="button" data-action="firewall-reload" data-confirm="Reload the firewall configuration?">Reload Firewall</button></div>
+                        <div class="table-wrap"><table><thead><tr><th>#</th><th>To</th><th>Action</th><th>From</th><th>Actions</th></tr></thead><tbody data-firewall-rules><tr><td colspan="5" class="empty-state">Loading…</td></tr></tbody></table></div>
+                    </section>
+                    <section class="panel">
+                        <h3>Add Firewall Rule</h3>
+                        <p class="muted">A backup of <code>/etc/ufw</code> is created before every change.</p>
+                        <form class="stack-form" data-firewall-add-form>
+                            <label>Port (1–65535)<input type="number" min="1" max="65535" data-fw-port required placeholder="8088"></label>
+                            <label>Protocol<select data-fw-protocol><option value="tcp">TCP</option><option value="udp">UDP</option></select></label>
+                            <label>Source IP/CIDR (or <code>any</code>)<input type="text" data-fw-source maxlength="64" value="any" placeholder="203.0.113.10 or any"></label>
+                            <div><button class="button button-primary" type="submit">Add Rule</button></div>
+                        </form>
+                    </section>
+                </div>
+            </section>
+
+            <section class="dashboard-section" data-panel="logs"><div class="section-heading"><div><h2>Logs</h2><p class="muted">Output is escaped before rendering.</p></div></div><section class="panel"><div class="toolbar"><label>Source <select data-log-type><option value="nginx-error">Nginx error</option><option value="nginx-access">Nginx access</option><option value="audit">Audit</option><option value="login">Login</option><option value="system">System</option></select></label><button class="button button-secondary" type="button" data-load-logs>Load last 100</button></div><pre class="log-viewer" data-logs>Choose a log source to load it.</pre></section></section>
+
+            <section class="dashboard-section" data-panel="backup">
+                <div class="section-heading"><div><h2>Backup</h2><p class="muted">Create, restore (website/database), and delete server backup archives.</p></div><button class="button button-ghost" type="button" data-backup-refresh>Refresh</button></div>
+                <section class="panel">
+                    <p class="muted">Full backups run asynchronously in the background. Encrypted (<code>.gpg</code>) and full (<code>serverctl-all-*</code>) restores remain CLI-only for safety.</p>
+                    <div class="button-row"><button class="button button-primary" type="button" data-action="backup-all" data-confirm="Start a full server backup in the background?">Create full backup</button></div>
                 </section>
                 <section class="panel backup-list-panel">
-                    <div class="panel-heading"><div><h3>Backup list</h3><p class="muted">Deleting an archive permanently removes the backup file from this server.</p></div></div>
+                    <div class="panel-heading"><div><h3>Backup list</h3><p class="muted">Deleting or restoring an archive requires current password verification.</p></div></div>
                     <div class="table-wrap"><table><thead><tr><th>Backup</th><th>Size</th><th>Created</th><th>Actions</th></tr></thead><tbody data-backups><tr><td colspan="4" class="empty-state">Loading…</td></tr></tbody></table></div>
                 </section>
             </section>
-            <section class="dashboard-section" data-panel="updates"><div class="section-heading"><div><h2>System Update</h2><p class="muted">Update counts come from the existing System Update module.</p></div></div><section class="panel"><div class="detail-row"><span>Updates available</span><strong data-summary="updates.available">—</strong></div><div class="detail-row"><span>Security updates</span><strong data-summary="updates.security">—</strong></div><div class="detail-row"><span>Reboot required</span><strong data-summary="updates.reboot_required">—</strong></div><button class="button button-secondary" type="button" data-action="update-check" data-confirm="Refresh Ubuntu package indexes?">Refresh update check</button></section></section>
-            <section class="dashboard-section" data-panel="bot-protection"><div class="section-heading"><div><h2>Bot Protection</h2><p class="muted">Configure the bot challenge for domain login. LAN/IP login keeps the local access rule.</p></div></div><section class="panel bot-settings"><div class="detail-row"><span>Status</span><strong data-bot-status>Bot protection disabled</strong></div><label for="bot-provider">Service</label><select id="bot-provider" data-bot-provider><option value="none">Disabled</option><option value="recaptcha_v3">Google reCAPTCHA v3</option><option value="turnstile">Cloudflare Turnstile</option></select><label for="bot-site-key">Site key</label><input id="bot-site-key" data-bot-site-key type="text" maxlength="512" autocomplete="off" placeholder="Public site key"><label for="bot-secret">Secret key</label><input id="bot-secret" data-bot-secret type="password" maxlength="512" autocomplete="new-password" placeholder="Enter secret key to save"><p class="muted bot-settings-note">The secret key is stored server-side and is never shown in the Dashboard. Re-enter it when saving changes.</p><button class="button button-primary" type="button" data-bot-save data-confirm="Save Bot Protection settings?">Save Bot Protection</button></section></section>
-            <section class="dashboard-section" data-panel="settings"><div class="section-heading"><div><h2>Settings</h2><p class="muted">Dashboard security defaults are configured outside the public directory.</p></div></div><section class="panel"><div class="detail-row"><span>Session timeout</span><strong><?= h($session_timeout_minutes) ?> minutes</strong></div><div class="detail-row"><span>Automatic refresh</span><strong>30 seconds</strong></div><div class="detail-row"><span>Mode</span><strong>Administrator</strong></div></section></section>
+
+            <section class="dashboard-section" data-panel="updates">
+                <div class="section-heading"><div><h2>System Update</h2><p class="muted">Updates run in the background with pre-update health checks and automatic config backups.</p></div></div>
+                <section class="panel">
+                    <div class="detail-row"><span>Updates available</span><strong data-summary="updates.available">—</strong></div>
+                    <div class="detail-row"><span>Security updates</span><strong data-summary="updates.security">—</strong></div>
+                    <div class="detail-row"><span>Reboot required</span><strong data-summary="updates.reboot_required">—</strong></div>
+                    <div class="button-row">
+                        <button class="button button-secondary" type="button" data-action="update-check" data-confirm="Refresh Ubuntu package indexes?">Refresh update check</button>
+                        <button class="button button-primary" type="button" data-action="update-security" data-reauth="1" data-confirm="Install pending Ubuntu security updates in the background?">Install Security Updates</button>
+                        <button class="button button-secondary" type="button" data-action="update-all" data-reauth="1" data-confirm="Install all pending Ubuntu package updates in the background?">Install All Updates</button>
+                        <button class="button button-ghost" type="button" data-action="update-serverctl" data-reauth="1" data-confirm="Update serverctl from GitHub in the background?">Update serverctl</button>
+                    </div>
+                </section>
+            </section>
+
+            <section class="dashboard-section" data-panel="jobs">
+                <div class="section-heading"><div><h2>Background Jobs</h2><p class="muted">Live status and output logs for asynchronous operations (SSL, backups, restores, and updates).</p></div><button class="button button-ghost" type="button" data-jobs-refresh>Refresh</button></div>
+                <section class="panel">
+                    <div class="table-wrap"><table><thead><tr><th>Job ID</th><th>Action</th><th>Target</th><th>Status</th><th>Exit</th><th>Started</th><th>Actions</th></tr></thead><tbody data-jobs-list><tr><td colspan="7" class="empty-state">Loading…</td></tr></tbody></table></div>
+                </section>
+                <section class="panel section-spacer" data-job-log-panel hidden>
+                    <div class="panel-heading"><div><h3 data-job-log-title>Job Log</h3><p class="muted" data-job-log-meta>—</p></div><button class="button button-secondary" type="button" data-job-log-close>Close</button></div>
+                    <pre class="log-viewer" data-job-log-output>Loading…</pre>
+                </section>
+            </section>
+
+            <section class="dashboard-section" data-panel="bot-protection"><div class="section-heading"><div><h2>Bot Protection</h2><p class="muted">Configure the bot challenge for domain login. Local/LAN deployments keep the local access rule.</p></div></div><section class="panel bot-settings"><div class="detail-row"><span>Status</span><strong data-bot-status>Bot protection disabled</strong></div><label for="bot-provider">Service</label><select id="bot-provider" data-bot-provider><option value="none">Disabled</option><option value="recaptcha_v3">Google reCAPTCHA v3</option><option value="turnstile">Cloudflare Turnstile</option></select><label for="bot-site-key">Site key</label><input id="bot-site-key" data-bot-site-key type="text" maxlength="512" autocomplete="off" placeholder="Public site key"><label for="bot-secret">Secret key</label><input id="bot-secret" data-bot-secret type="password" maxlength="512" autocomplete="new-password" placeholder="Enter secret key to save"><p class="muted bot-settings-note">The secret key is stored server-side and is never shown in the Dashboard. Re-enter it when saving changes.</p><div class="button-row"><button class="button button-primary" type="button" data-bot-save data-confirm="Save Bot Protection settings?">Save Bot Protection</button></div></section></section>
+
+            <section class="dashboard-section" data-panel="settings">
+                <div class="section-heading"><div><h2>Settings</h2><p class="muted">Manage Dashboard authentication, 2FA, session timeout, and core serverctl defaults.</p></div></div>
+                <div class="action-grid">
+                    <section class="panel">
+                        <h3>Two-Factor Authentication (TOTP)</h3>
+                        <div class="detail-row"><span>Status</span><strong data-settings-totp-status>Disabled</strong></div>
+                        <p class="muted section-spacer-sm">Use Google Authenticator, Authy, 1Password, or Bitwarden. Secrets are generated locally and never sent to third-party QR APIs.</p>
+                        <div data-totp-disabled-box class="section-spacer-sm">
+                            <button class="button button-primary" type="button" data-totp-generate>Generate 2FA Secret</button>
+                            <div data-totp-setup-box hidden class="sub-panel section-spacer-sm">
+                                <p class="muted">Add this secret key or otpauth URI to your authenticator app, then verify with a 6-digit code:</p>
+                                <label>Secret Key (Base32)<div class="inline-field"><input type="text" readonly data-totp-secret-display><button class="button button-ghost" type="button" data-copy-target="[data-totp-secret-display]">Copy</button></div></label>
+                                <label>otpauth URI<div class="inline-field"><input type="text" readonly data-totp-uri-display><button class="button button-ghost" type="button" data-copy-target="[data-totp-uri-display]">Copy</button></div></label>
+                                <form class="stack-form section-spacer-sm" data-totp-enable-form>
+                                    <label>6-digit verification code<input type="text" inputmode="numeric" pattern="[0-9]{6}" maxlength="6" required data-totp-verify-code placeholder="000000"></label>
+                                    <label>Current Dashboard password<input type="password" required data-totp-enable-password autocomplete="current-password"></label>
+                                    <div><button class="button button-primary" type="submit">Verify &amp; Enable 2FA</button></div>
+                                </form>
+                            </div>
+                        </div>
+                        <div data-totp-enabled-box hidden class="section-spacer-sm">
+                            <p class="muted">If you lose access to your authenticator app, disable 2FA over SSH with <code>sudo serverctl dashboard 2fa reset</code>.</p>
+                            <div class="button-row"><button class="button button-danger" type="button" data-totp-disable>Disable 2FA</button></div>
+                        </div>
+                    </section>
+
+                    <section class="panel">
+                        <h3>Change Dashboard Password</h3>
+                        <p class="muted">Password must be at least 10 characters. Stored only as a strong one-way hash.</p>
+                        <form class="stack-form" data-password-change-form>
+                            <label>Current password<input type="password" required data-pw-current autocomplete="current-password"></label>
+                            <label>New password (min 10 chars)<input type="password" required minlength="10" maxlength="128" data-pw-new autocomplete="new-password"></label>
+                            <label>Confirm new password<input type="password" required minlength="10" maxlength="128" data-pw-confirm autocomplete="new-password"></label>
+                            <div><button class="button button-primary" type="submit">Update Password</button></div>
+                        </form>
+                    </section>
+
+                    <section class="panel">
+                        <h3>Session &amp; Backup Defaults</h3>
+                        <form class="stack-form" data-session-timeout-form>
+                            <label>Session idle timeout (minutes, 5–120)<div class="inline-field"><input type="number" min="5" max="120" data-settings-timeout value="<?= h($session_timeout_minutes) ?>"><button class="button button-secondary" type="submit">Save</button></div></label>
+                        </form>
+                        <form class="stack-form section-spacer-sm" data-retention-form>
+                            <label>Backup retention (days)<div class="inline-field"><select data-settings-retention><option value="7">7 days</option><option value="14">14 days</option><option value="30">30 days</option><option value="90">90 days</option></select><button class="button button-secondary" type="submit">Save</button></div></label>
+                        </form>
+                    </section>
+
+                    <section class="panel">
+                        <h3>Read-Only Mode</h3>
+                        <div class="detail-row"><span>Mode</span><strong data-settings-readonly-status><?= $read_only ? 'Read-Only' : 'Administrator' ?></strong></div>
+                        <p class="muted section-spacer-sm">Enabling Read-Only mode blocks all POST mutations from the web UI. To disable it again, run <code>sudo serverctl dashboard read-only off</code> over SSH.</p>
+                        <?php if (!$read_only): ?>
+                        <div class="button-row"><button class="button button-danger" type="button" data-enable-readonly>Enable Read-Only Mode</button></div>
+                        <?php endif; ?>
+                    </section>
+                </div>
+            </section>
         </main>
     </div>
 </div>
+
 <div class="confirm-modal-backdrop" data-confirm-modal hidden aria-hidden="true">
     <section class="confirm-modal" role="dialog" aria-modal="true" aria-labelledby="confirm-modal-title" aria-describedby="confirm-modal-message">
         <h2 id="confirm-modal-title">Confirm action</h2>
         <p class="muted" data-confirm-message></p>
+        <div class="confirm-password-wrap" data-confirm-password-wrap hidden>
+            <label for="confirm-modal-password">Current Dashboard password (required)</label>
+            <input id="confirm-modal-password" type="password" data-confirm-password autocomplete="current-password" placeholder="Enter your password to confirm">
+        </div>
         <div class="confirm-modal-actions">
             <button class="button button-secondary" type="button" data-confirm-cancel>Cancel</button>
             <button class="button button-danger" type="button" data-confirm-accept>Confirm</button>
         </div>
     </section>
 </div>
+
+<div class="confirm-modal-backdrop" data-creds-modal hidden aria-hidden="true">
+    <section class="confirm-modal" role="dialog" aria-modal="true" aria-labelledby="creds-modal-title">
+        <h2 id="creds-modal-title" data-creds-title>Generated Credentials</h2>
+        <p class="muted">Save these credentials now. Passwords are shown only once and are not stored by serverctl.</p>
+        <dl class="info-list section-spacer-sm" data-creds-list></dl>
+        <div class="confirm-modal-actions">
+            <button class="button button-secondary" type="button" data-creds-copy>Copy All</button>
+            <button class="button button-primary" type="button" data-creds-close>Done</button>
+        </div>
+    </section>
+</div>
+
 <div class="toast" data-toast role="status" aria-live="polite"></div>
 <script src="assets/js/dashboard.js" defer></script>
 </body>

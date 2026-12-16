@@ -1,0 +1,24 @@
+#!/usr/bin/env bash
+set -Eeuo pipefail
+umask 077
+PATH=/usr/sbin:/usr/bin:/sbin:/bin
+export PATH
+CDPATH=; export CDPATH
+
+if [[ ${EUID:-$(id -u)} -ne 0 ]]; then
+  printf 'serverctl job runner must be invoked as root.\n' >&2
+  exit 3
+fi
+
+LIB_DIR=/opt/serverctl/lib
+for library in common validators registry render website php ssl database backup sftp security nginx system cron jobs dashboard; do
+  # shellcheck source=/dev/null
+  source "$LIB_DIR/$library.sh"
+done
+
+SERVERCTL_TEST_MODE=0
+SERVERCTL_ASSUME_YES=1
+SERVERCTL_COLOR=never
+load_config
+init_runtime
+job_execute "${1:-}"

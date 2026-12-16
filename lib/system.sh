@@ -288,6 +288,10 @@ serverctl_update_source() {
     run_cmd install -d -m 0755 "$(root_path /usr/local/libexec)"
     run_cmd install -m 0755 "$source_dir/etc/serverctl-cron-run" "$(root_path /usr/local/libexec/serverctl-cron-run)"
   fi
+  if [[ -f "$source_dir/etc/serverctl-job-run" ]]; then
+    run_cmd install -d -m 0755 "$(root_path /usr/local/libexec)"
+    run_cmd install -m 0755 "$source_dir/etc/serverctl-job-run" "$(root_path /usr/local/libexec/serverctl-job-run)"
+  fi
   if [[ -d "$source_dir/etc/logrotate.d" ]]; then
     run_cmd install -d -m 0755 "$(root_path /etc/logrotate.d)"
     for file in "$source_dir"/etc/logrotate.d/*; do [[ -f "$file" ]] && run_cmd install -m 0644 "$file" "$(root_path /etc/logrotate.d)/"; done

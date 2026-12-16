@@ -23,6 +23,44 @@ dashboard_json_number() {
   [[ "${1:-}" =~ ^-?[0-9]+$ ]] && printf '%s' "$1" || printf '0'
 }
 
+dashboard_config_set_value() {
+  local wanted=$1 new_value=$2 temporary line found=0
+  [[ -f "$DASHBOARD_CONFIG_FILE" ]] || die 'Dashboard configuration is not present.' "$EXIT_VALIDATION"
+  [[ "$new_value" != *$'\n'* && "$new_value" != *$'\r'* ]] || die 'Invalid configuration value.' "$EXIT_VALIDATION"
+  temporary=$(mktemp "$(dirname "$DASHBOARD_CONFIG_FILE")/.dashboard-config.XXXXXX")
+  while IFS= read -r line; do
+    if [[ "$line" == "$wanted="* ]]; then
+      printf '%s=%s\n' "$wanted" "$new_value" >> "$temporary"
+      found=1
+    else
+      printf '%s\n' "$line" >> "$temporary"
+    fi
+  done < "$DASHBOARD_CONFIG_FILE"
+  ((found)) || printf '%s=%s\n' "$wanted" "$new_value" >> "$temporary"
+  chmod 0640 "$temporary"
+  if [[ "$SERVERCTL_TEST_MODE" != 1 ]]; then chown root:www-data "$temporary"; fi
+  mv -f -- "$temporary" "$DASHBOARD_CONFIG_FILE"
+}
+
+serverctl_config_set_value() {
+  local wanted=$1 new_value=$2 temporary line found=0
+  [[ -f "$CONFIG_FILE" ]] || die 'serverctl configuration file is missing.' "$EXIT_SYSTEM"
+  [[ "$new_value" != *$'\n'* && "$new_value" != *$'\r'* ]] || die 'Invalid configuration value.' "$EXIT_VALIDATION"
+  temporary=$(mktemp "$(dirname "$CONFIG_FILE")/.serverctl-config.XXXXXX")
+  while IFS= read -r line; do
+    if [[ "$line" == "$wanted="* ]]; then
+      printf '%s=%s\n' "$wanted" "$new_value" >> "$temporary"
+      found=1
+    else
+      printf '%s\n' "$line" >> "$temporary"
+    fi
+  done < "$CONFIG_FILE"
+  ((found)) || printf '%s=%s\n' "$wanted" "$new_value" >> "$temporary"
+  chmod 0640 "$temporary"
+  if [[ "$SERVERCTL_TEST_MODE" != 1 ]]; then chown root:root "$temporary"; fi
+  mv -f -- "$temporary" "$CONFIG_FILE"
+}
+
 dashboard_config_set_bot_values() {
   local provider=${1:-} site_key=${2:-} secret=${3:-} temporary line
   local found_provider=0 found_site_key=0 found_secret=0
@@ -208,6 +246,23 @@ dashboard_snapshot() {
   local ufw_out firewall_state=stopped
   ufw_out=$(ufw status 2>/dev/null || true)
   grep -q 'Status: active' <<< "$ufw_out" && firewall_state=running
+  local installed_php_json='' php_v first_php=1
+  for php_v in $ALLOWED_PHP_VERSIONS; do
+    if [[ -x "/usr/sbin/php-fpm$php_v" || -x "/usr/bin/php-fpm$php_v" || -d "$(root_path "/etc/php/$php_v/fpm")" || "$SERVERCTL_TEST_MODE" == 1 ]]; then
+      ((first_php)) || installed_php_json+=','
+      first_php=0
+      installed_php_json+="$(dashboard_json_string "$php_v")"
+    fi
+  done
+  local session_timeout read_only_val read_only_flag=no totp_flag=no totp_enabled_cfg totp_secret_cfg dashboard_port_cfg
+  session_timeout=$(record_get "$DASHBOARD_CONFIG_FILE" DASHBOARD_SESSION_TIMEOUT || printf 1800)
+  read_only_val=$(record_get "$DASHBOARD_CONFIG_FILE" DASHBOARD_READ_ONLY || printf 0)
+  [[ "$read_only_val" == 1 ]] && read_only_flag=yes
+  totp_enabled_cfg=$(record_get "$DASHBOARD_CONFIG_FILE" DASHBOARD_TOTP_ENABLED || printf 0)
+  totp_secret_cfg=$(record_get "$DASHBOARD_CONFIG_FILE" DASHBOARD_TOTP_SECRET || printf '')
+  [[ "$totp_enabled_cfg" == 1 && -n "$totp_secret_cfg" ]] && totp_flag=yes
+  dashboard_port_cfg=$(record_get "$DASHBOARD_CONFIG_FILE" DASHBOARD_PORT || printf 8088)
+
   version=$DEFAULT_PHP_VERSION
   php_state=$(dashboard_service_state "php$version-fpm")
   printf '{"status":"success","data":{'
@@ -223,28 +278,188 @@ dashboard_snapshot() {
     "$(dashboard_json_string "$firewall_state")"
   printf '"websites":{"total":%s,"https":%s,"ssl_expiring":%s},' "$(dashboard_json_number "$websites")" "$(dashboard_json_number "$https")" "$(dashboard_json_number "$expiring")"
   printf '"updates":{"available":%s,"security":%s,"reboot_required":%s},' "$(dashboard_json_number "$updates")" "$(dashboard_json_number "$security_updates")" "$(dashboard_json_string "$reboot")"
-  printf '"security":{"score":%s},"php":{"default_version":%s},"bot_protection":{"provider":%s,"enabled":%s,"site_key":%s,"secret_configured":%s}}}\n' \
-    "$(dashboard_json_number "$security_score")" "$(dashboard_json_string "$version")" \
+  printf '"security":{"score":%s},"php":{"default_version":%s,"installed_versions":[%s]},' \
+    "$(dashboard_json_number "$security_score")" "$(dashboard_json_string "$version")" "$installed_php_json"
+  printf '"settings":{"default_php":%s,"backup_retention":%s,"session_timeout":%s,"read_only":%s,"totp_enabled":%s,"ssh_port":%s,"dashboard_port":%s},' \
+    "$(dashboard_json_string "$DEFAULT_PHP_VERSION")" "$(dashboard_json_number "$BACKUP_RETENTION")" \
+    "$(dashboard_json_number "$session_timeout")" "$(dashboard_json_string "$read_only_flag")" \
+    "$(dashboard_json_string "$totp_flag")" "$(dashboard_json_number "$SSH_PORT")" "$(dashboard_json_number "$dashboard_port_cfg")"
+  printf '"bot_protection":{"provider":%s,"enabled":%s,"site_key":%s,"secret_configured":%s}}}\n' \
     "$(dashboard_json_string "$bot_provider")" "$(dashboard_json_string "$bot_enabled")" \
     "$(dashboard_json_string "$bot_site_key")" "$(dashboard_json_string "$bot_secret_configured")"
 }
 
 dashboard_websites() {
   require_root
-  local record domain status ssl php root days first=1
+  local record domain status ssl php root days user upload_limit rate_burst static_cache csp sftp_enabled access_file access_mode base folder first=1
   printf '{"status":"success","data":['
   shopt -s nullglob
   for record in "$STATE_DIR"/websites/*.conf; do
     domain=$(record_get "$record" DOMAIN || true); status=$(record_get "$record" STATUS || printf unknown)
     ssl=$(record_get "$record" SSL || printf no); php=$(record_get "$record" PHP_VERSION || printf unknown)
     root=$(record_get "$record" DOCUMENT_ROOT || printf '') ; days=$(dashboard_ssl_days "$record")
+    user=$(record_get "$record" USER || printf '')
+    upload_limit=$(record_get "$record" UPLOAD_LIMIT || printf 32m)
+    rate_burst=$(record_get "$record" RATE_BURST || printf 40)
+    static_cache=$(record_get "$record" STATIC_CACHE || printf off)
+    csp=$(record_get "$record" CSP || printf '')
+    sftp_enabled=$(record_get "$record" SFTP_ENABLED || printf no)
+    access_file=$(nginx_access_path "$domain")
+    access_mode=open
+    if [[ -f "$access_file" ]]; then
+      access_mode=$(sed -n 's/^# serverctl-access-mode: //p' "$access_file" | head -1)
+      access_mode=${access_mode:-open}
+    fi
+    base=$(web_document_root "$domain")
+    if [[ "$root" == "$base/"* ]]; then folder=${root#"$base/"}; else folder=''; fi
     ((first)) || printf ','; first=0
-    printf '{"domain":%s,"status":%s,"https":%s,"php_version":%s,"document_root":%s,"ssl_days":%s}' \
+    printf '{"domain":%s,"status":%s,"https":%s,"php_version":%s,"document_root":%s,"web_folder":%s,"ssl_days":%s,"user":%s,"upload_limit":%s,"rate_burst":%s,"static_cache":%s,"csp":%s,"sftp_enabled":%s,"access_mode":%s}' \
       "$(dashboard_json_string "$domain")" "$(dashboard_json_string "$status")" "$(dashboard_json_string "$ssl")" \
-      "$(dashboard_json_string "$php")" "$(dashboard_json_string "$root")" "$(dashboard_json_number "${days:--1}")"
+      "$(dashboard_json_string "$php")" "$(dashboard_json_string "$root")" "$(dashboard_json_string "$folder")" "$(dashboard_json_number "${days:--1}")" \
+      "$(dashboard_json_string "$user")" "$(dashboard_json_string "$upload_limit")" "$(dashboard_json_string "$rate_burst")" \
+      "$(dashboard_json_string "$static_cache")" "$(dashboard_json_string "$csp")" "$(dashboard_json_string "$sftp_enabled")" "$(dashboard_json_string "$access_mode")"
   done
   shopt -u nullglob
   printf ']}\n'
+}
+
+dashboard_databases() {
+  require_root
+  local file name db_user created first=1
+  printf '{"status":"success","data":['
+  shopt -s nullglob
+  for file in "$STATE_DIR"/databases/*.conf; do
+    name=$(record_get "$file" DATABASE || true)
+    db_user=$(record_get "$file" USER || true)
+    created=$(record_get "$file" CREATED_AT || true)
+    ((first)) || printf ','; first=0
+    printf '{"name":%s,"user":%s,"created_at":%s}' \
+      "$(dashboard_json_string "$name")" "$(dashboard_json_string "$db_user")" "$(dashboard_json_string "$created")"
+  done
+  shopt -u nullglob
+  printf ']}\n'
+}
+
+dashboard_sftp() {
+  require_root
+  local file domain user enabled first=1
+  printf '{"status":"success","data":['
+  shopt -s nullglob
+  for file in "$STATE_DIR"/websites/*.conf; do
+    domain=$(record_get "$file" DOMAIN || true)
+    user=$(record_get "$file" USER || true)
+    enabled=$(record_get "$file" SFTP_ENABLED || printf no)
+    ((first)) || printf ','; first=0
+    printf '{"domain":%s,"user":%s,"enabled":%s,"root":%s,"port":%s}' \
+      "$(dashboard_json_string "$domain")" "$(dashboard_json_string "$user")" "$(dashboard_json_string "$enabled")" \
+      "$(dashboard_json_string "$WEB_ROOT/$domain")" "$(dashboard_json_number "$SSH_PORT")"
+  done
+  shopt -u nullglob
+  printf ']}\n'
+}
+
+dashboard_firewall() {
+  require_root
+  local ufw_out active=no dashboard_port line number rest to_part action_part from_part protected first=1
+  dashboard_port=$(record_get "$DASHBOARD_CONFIG_FILE" DASHBOARD_PORT || printf 8088)
+  ufw_out=$(ufw status numbered 2>/dev/null || true)
+  grep -q 'Status: active' <<< "$ufw_out" && active=yes
+  printf '{"status":"success","data":{"active":%s,"ssh_port":%s,"dashboard_port":%s,"rules":[' \
+    "$(dashboard_json_string "$active")" "$(dashboard_json_number "$SSH_PORT")" "$(dashboard_json_number "$dashboard_port")"
+  while IFS= read -r line; do
+    if [[ "$line" =~ ^\[[[:space:]]*([0-9]+)\][[:space:]]+(.+)$ ]]; then
+      number=${BASH_REMATCH[1]}
+      rest=${BASH_REMATCH[2]}
+      to_part=$(awk -F'  +' '{print $1}' <<< "$rest")
+      action_part=$(awk -F'  +' '{print $2}' <<< "$rest")
+      from_part=$(awk -F'  +' '{print $3}' <<< "$rest")
+      protected=no
+      if grep -Eq "(^|[[:space:]/:])$SSH_PORT(/tcp)?([[:space:]]|$)" <<< "$to_part" || grep -Eq "(^|[[:space:]/:])$dashboard_port(/tcp)?([[:space:]]|$)" <<< "$to_part"; then
+        protected=yes
+      fi
+      ((first)) || printf ','; first=0
+      printf '{"number":%s,"to":%s,"action":%s,"from":%s,"protected":%s}' \
+        "$(dashboard_json_number "$number")" "$(dashboard_json_string "$to_part")" \
+        "$(dashboard_json_string "$action_part")" "$(dashboard_json_string "$from_part")" "$(dashboard_json_string "$protected")"
+    fi
+  done <<< "$ufw_out"
+  printf ']}}\n'
+}
+
+dashboard_nginx_global() {
+  require_root
+  local dump version config_valid=no worker_processes=auto worker_connections=768 keepalive=75s body=32m gzip=on body_timeout=60s header_timeout=60s send_timeout=60s http2=disabled http3=disabled key val
+  version=$(nginx -v 2>&1 | sed 's#nginx version: nginx/##' || printf unknown)
+  if nginx -t >/dev/null 2>&1; then config_valid=yes; fi
+  dump=$(nginx -T 2>/dev/null || true)
+  val=$(grep -E '^[[:space:]]*worker_processes[[:space:]]+' <<< "$dump" | head -1 | sed -E 's/^[[:space:]]*worker_processes[[:space:]]+([^;]+);.*/\1/' || true)
+  [[ -n "$val" ]] && worker_processes=$val
+  val=$(grep -E '^[[:space:]]*worker_connections[[:space:]]+' <<< "$dump" | head -1 | sed -E 's/^[[:space:]]*worker_connections[[:space:]]+([^;]+);.*/\1/' || true)
+  [[ -n "$val" ]] && worker_connections=$val
+  if [[ -f "$NGINX_GLOBAL_STATE" ]]; then
+    while IFS='=' read -r key val; do
+      case "$key" in
+        keepalive_timeout) keepalive=$val ;;
+        client_max_body_size) body=$val ;;
+        gzip) gzip=$val ;;
+        client_body_timeout) body_timeout=$val ;;
+        client_header_timeout) header_timeout=$val ;;
+        send_timeout) send_timeout=$val ;;
+      esac
+    done < "$NGINX_GLOBAL_STATE"
+  fi
+  grep -Eq 'listen[^;]*http2|http2[[:space:]]+on' <<< "$dump" && http2=enabled
+  grep -Eq 'listen[^;]*quic|http3[[:space:]]+on' <<< "$dump" && http3=enabled
+  printf '{"status":"success","data":{"version":%s,"config_valid":%s,"worker_processes":%s,"worker_connections":%s,"keepalive_timeout":%s,"client_max_body_size":%s,"gzip":%s,"client_body_timeout":%s,"client_header_timeout":%s,"send_timeout":%s,"http2":%s,"http3":%s}}\n' \
+    "$(dashboard_json_string "$version")" "$(dashboard_json_string "$config_valid")" \
+    "$(dashboard_json_string "$worker_processes")" "$(dashboard_json_string "$worker_connections")" \
+    "$(dashboard_json_string "${keepalive%s}")" "$(dashboard_json_string "$body")" "$(dashboard_json_string "$gzip")" \
+    "$(dashboard_json_string "${body_timeout%s}")" "$(dashboard_json_string "${header_timeout%s}")" "$(dashboard_json_string "${send_timeout%s}")" \
+    "$(dashboard_json_string "$http2")" "$(dashboard_json_string "$http3")"
+}
+
+dashboard_jobs() {
+  require_root
+  job_list_json
+}
+
+dashboard_job_log() {
+  require_root
+  job_log_json "${1:-}" "${2:-100}"
+}
+
+dashboard_2fa() {
+  require_root
+  local sub=${1:-status}; shift || true
+  case "$sub" in
+    status)
+      (($# == 0)) || die 'dashboard 2fa status accepts no arguments.' "$EXIT_INVALID_ARGUMENT"
+      local enabled secret
+      enabled=$(record_get "$DASHBOARD_CONFIG_FILE" DASHBOARD_TOTP_ENABLED || printf 0)
+      secret=$(record_get "$DASHBOARD_CONFIG_FILE" DASHBOARD_TOTP_SECRET || printf '')
+      if [[ "$enabled" == 1 && -n "$secret" ]]; then printf 'Dashboard 2FA (TOTP): ENABLED\n'; else printf 'Dashboard 2FA (TOTP): DISABLED\n'; fi
+      ;;
+    reset)
+      (($# == 0)) || die 'dashboard 2fa reset accepts no arguments.' "$EXIT_INVALID_ARGUMENT"
+      confirm 'Disable Dashboard 2FA (TOTP) and clear its secret?' || die 'Cancelled.' "$EXIT_GENERAL"
+      dashboard_config_set_value DASHBOARD_TOTP_ENABLED 0
+      dashboard_config_set_value DASHBOARD_TOTP_SECRET ''
+      audit_event 'dashboard 2fa reset' SUCCESS
+      ok 'Dashboard 2FA (TOTP) has been disabled.'
+      ;;
+    *) die 'Usage: serverctl dashboard 2fa <status|reset>' "$EXIT_INVALID_ARGUMENT" ;;
+  esac
+}
+
+dashboard_read_only_cmd() {
+  require_root
+  local mode=${1:-}
+  (($# == 1)) || die 'Usage: serverctl dashboard read-only <on|off>' "$EXIT_INVALID_ARGUMENT"
+  case "$mode" in
+    on) dashboard_config_set_value DASHBOARD_READ_ONLY 1; audit_event 'dashboard read-only' SUCCESS 'mode=on'; ok 'Dashboard read-only mode enabled.' ;;
+    off) dashboard_config_set_value DASHBOARD_READ_ONLY 0; audit_event 'dashboard read-only' SUCCESS 'mode=off'; ok 'Dashboard read-only mode disabled.' ;;
+    *) die 'Usage: serverctl dashboard read-only <on|off>' "$EXIT_INVALID_ARGUMENT" ;;
+  esac
 }
 
 dashboard_backups() {
@@ -323,19 +538,149 @@ dashboard_logs() {
   fi
 }
 
+dashboard_firewall_remove_safe() {
+  local number=${1:-} dashboard_port ufw_numbered rule_line
+  [[ "$number" =~ ^[1-9][0-9]*$ ]] || die 'Invalid UFW rule number.' "$EXIT_VALIDATION"
+  dashboard_port=$(record_get "$DASHBOARD_CONFIG_FILE" DASHBOARD_PORT || printf 8088)
+  ufw_numbered=$(ufw status numbered 2>/dev/null || true)
+  rule_line=$(grep -E "^\[[[:space:]]*$number\]" <<< "$ufw_numbered" || true)
+  [[ -n "$rule_line" ]] || die "UFW rule $number not found." "$EXIT_VALIDATION"
+  if grep -Eq "(^|[[:space:]/:])$SSH_PORT(/tcp)?([[:space:]]|$)" <<< "$rule_line"; then
+    die "Deleting the SSH port ($SSH_PORT) rule from the Dashboard is blocked to prevent lockout. Use CLI if intentional." "$EXIT_PERMISSION"
+  fi
+  if grep -Eq "(^|[[:space:]/:])$dashboard_port(/tcp)?([[:space:]]|$)" <<< "$rule_line"; then
+    die "Deleting the Dashboard port ($dashboard_port) rule from the Dashboard is blocked to prevent lockout. Use CLI if intentional." "$EXIT_PERMISSION"
+  fi
+  job_run_in_root_namespace firewall remove "$number"
+}
+
 dashboard_action() {
   require_root
   local action=${1:-}; shift || true
   case "$action" in
     nginx-reload) (($# == 0)) || die 'nginx-reload accepts no arguments.' "$EXIT_INVALID_ARGUMENT"; cmd_nginx reload ;;
     nginx-restart) (($# == 0)) || die 'nginx-restart accepts no arguments.' "$EXIT_INVALID_ARGUMENT"; cmd_nginx restart ;;
-    firewall-reload) (($# == 0)) || die 'firewall-reload accepts no arguments.' "$EXIT_INVALID_ARGUMENT"; cmd_firewall reload ;;
-    backup-all) (($# == 0)) || die 'backup-all accepts no arguments.' "$EXIT_INVALID_ARGUMENT"; backup_create_all ;;
-    backup-restore) (($# == 1)) || die 'backup-restore requires one archive name.' "$EXIT_INVALID_ARGUMENT"; backup_restore "$1" ;;
+    nginx-global-set) (($# == 2)) || die 'nginx-global-set requires KEY VALUE.' "$EXIT_INVALID_ARGUMENT"; job_run_in_root_namespace nginx global set "$1" "$2" ;;
+    firewall-reload) (($# == 0)) || die 'firewall-reload accepts no arguments.' "$EXIT_INVALID_ARGUMENT"; job_run_in_root_namespace firewall reload ;;
+    firewall-add) (($# == 3)) || die 'firewall-add requires PORT PROTOCOL SOURCE.' "$EXIT_INVALID_ARGUMENT"; job_run_in_root_namespace firewall add "$1" "$2" "$3" ;;
+    firewall-remove) (($# == 1)) || die 'firewall-remove requires RULE_NUMBER.' "$EXIT_INVALID_ARGUMENT"; dashboard_firewall_remove_safe "$1" ;;
+    backup-all) (($# == 0)) || die 'backup-all accepts no arguments.' "$EXIT_INVALID_ARGUMENT"; job_enqueue backup-all ;;
+    backup-restore)
+      (($# == 1)) || die 'backup-restore requires one archive name.' "$EXIT_INVALID_ARGUMENT"
+      resolve_backup "$1" >/dev/null
+      [[ "$1" != *.gpg ]] || die 'Encrypted backups must be restored interactively from the CLI.' "$EXIT_PERMISSION"
+      [[ "$1" != serverctl-all-* ]] || die 'Full backups must be restored manually during a maintenance window.' "$EXIT_INVALID_ARGUMENT"
+      job_enqueue backup-restore "$1"
+      ;;
     backup-delete) (($# == 1)) || die 'backup-delete requires one archive name.' "$EXIT_INVALID_ARGUMENT"; backup_delete "$1" ;;
-    website-remove) (($# == 1)) || die 'website-remove requires one domain.' "$EXIT_INVALID_ARGUMENT"; website_remove "$1" ;;
+    website-add)
+      (($# == 3)) || die 'website-add requires DOMAIN PHP FOLDER.' "$EXIT_INVALID_ARGUMENT"
+      local w_domain=${1,,} w_php=$2 w_folder=${3%/}
+      validate_site_name "$w_domain" || die 'Invalid domain or IP address.' "$EXIT_VALIDATION"
+      validate_php_version "$w_php" || die 'Unsupported PHP version.' "$EXIT_VALIDATION"
+      validate_web_folder "$w_folder" || die 'Invalid web folder.' "$EXIT_VALIDATION"
+      if [[ -n "$w_folder" && "$w_folder" != . ]]; then
+        job_run_in_root_namespace website add "$w_domain" --php "$w_php" --folder "$w_folder"
+      else
+        job_run_in_root_namespace website add "$w_domain" --php "$w_php"
+      fi
+      ;;
+    website-root) (($# == 2)) || die 'website-root requires DOMAIN FOLDER.' "$EXIT_INVALID_ARGUMENT"; website_root "$1" "$2" ;;
+    website-remove) (($# == 1)) || die 'website-remove requires one domain.' "$EXIT_INVALID_ARGUMENT"; job_run_in_root_namespace website remove "$1" ;;
+    website-php-set) (($# == 2)) || die 'website-php-set requires DOMAIN VERSION.' "$EXIT_INVALID_ARGUMENT"; php_set "$1" "$2" ;;
+    website-csp-set)
+      [[ "$#" -eq 2 && "${2:-}" == --stdin ]] || die 'website-csp-set requires DOMAIN --stdin.' "$EXIT_INVALID_ARGUMENT"
+      local csp_policy=''
+      IFS= read -r csp_policy || true
+      csp_policy=${csp_policy%$'\r'}
+      website_csp "$1" "$csp_policy"
+      ;;
+    website-nginx-set) (($# == 3)) || die 'website-nginx-set requires DOMAIN KEY VALUE.' "$EXIT_INVALID_ARGUMENT"; cmd_nginx website set "$1" "$2" "$3" ;;
+    website-access-set)
+      (($# >= 2 && $# <= 3)) || die 'website-access-set requires DOMAIN ACTION [CIDR].' "$EXIT_INVALID_ARGUMENT"
+      if (($# == 3)); then cmd_nginx website access "$1" "$2" "$3"
+      else cmd_nginx website access "$1" "$2"; fi
+      ;;
+    ssl-enable)
+      (($# >= 1 && $# <= 2)) || die 'ssl-enable requires DOMAIN [EMAIL].' "$EXIT_INVALID_ARGUMENT"
+      local ssl_domain=${1,,} ssl_email=${2:-}
+      validate_domain "$ssl_domain" || die 'Invalid domain.' "$EXIT_VALIDATION"
+      website_exists "$ssl_domain" || die 'Website not found.' "$EXIT_VALIDATION"
+      [[ -z "$ssl_email" ]] || validate_email "$ssl_email" || die 'Invalid email address.' "$EXIT_VALIDATION"
+      job_enqueue ssl-enable "$ssl_domain" "$ssl_email"
+      ;;
+    database-create) (($# == 1)) || die 'database-create requires one database name.' "$EXIT_INVALID_ARGUMENT"; database_create "$1" ;;
     database-remove) (($# == 1)) || die 'database-remove requires one database name.' "$EXIT_INVALID_ARGUMENT"; database_remove "$1" ;;
+    sftp-enable) (($# == 1)) || die 'sftp-enable requires one domain.' "$EXIT_INVALID_ARGUMENT"; job_run_in_root_namespace sftp enable "$1" ;;
+    sftp-disable) (($# == 1)) || die 'sftp-disable requires one domain.' "$EXIT_INVALID_ARGUMENT"; job_run_in_root_namespace sftp disable "$1" ;;
+    sftp-password) (($# == 1)) || die 'sftp-password requires one domain.' "$EXIT_INVALID_ARGUMENT"; job_run_in_root_namespace sftp password "$1" ;;
     update-check) (($# == 0)) || die 'update-check accepts no arguments.' "$EXIT_INVALID_ARGUMENT"; rm -f -- "$DASHBOARD_STATE_DIR/.snapshot-cache"; update_check ;;
+    update-security) (($# == 0)) || die 'update-security accepts no arguments.' "$EXIT_INVALID_ARGUMENT"; job_enqueue update-security ;;
+    update-all) (($# == 0)) || die 'update-all accepts no arguments.' "$EXIT_INVALID_ARGUMENT"; job_enqueue update-all ;;
+    update-serverctl) (($# == 0)) || die 'update-serverctl accepts no arguments.' "$EXIT_INVALID_ARGUMENT"; job_enqueue update-serverctl ;;
+    password-set)
+      [[ "$#" -eq 1 && "${1:-}" == --hash-stdin ]] || die 'password-set requires --hash-stdin.' "$EXIT_INVALID_ARGUMENT"
+      local new_hash=''
+      IFS= read -r new_hash || true
+      new_hash=${new_hash%$'\r'}
+      [[ "$new_hash" != *$'\n'* && "$new_hash" != *$'\r'* && "$new_hash" =~ ^(\$2[ayb]?\$|\$argon2)[A-Za-z0-9./\$+=,_-]+$ ]] || die 'Invalid password hash.' "$EXIT_VALIDATION"
+      dashboard_config_set_value DASHBOARD_PASSWORD_HASH "$new_hash"
+      audit_event 'dashboard password set' SUCCESS
+      ok 'Dashboard password updated.'
+      ;;
+    totp-set)
+      [[ "$#" -eq 2 && "${2:-}" == --secret-stdin ]] || die 'totp-set requires ENABLED --secret-stdin.' "$EXIT_INVALID_ARGUMENT"
+      local totp_en=$1 totp_sec=''
+      [[ "$totp_en" == 0 || "$totp_en" == 1 ]] || die 'TOTP enabled flag must be 0 or 1.' "$EXIT_VALIDATION"
+      IFS= read -r totp_sec || true
+      totp_sec=${totp_sec%$'\r'}
+      if [[ "$totp_en" == 1 ]]; then
+        [[ "$totp_sec" =~ ^[A-Z2-7]{16,64}$ ]] || die 'Invalid TOTP secret.' "$EXIT_VALIDATION"
+      else
+        totp_sec=''
+      fi
+      dashboard_config_set_value DASHBOARD_TOTP_ENABLED "$totp_en"
+      dashboard_config_set_value DASHBOARD_TOTP_SECRET "$totp_sec"
+      audit_event 'dashboard totp set' SUCCESS "enabled=$totp_en"
+      ok "Dashboard 2FA (TOTP): $([[ "$totp_en" == 1 ]] && printf enabled || printf disabled)"
+      ;;
+    dashboard-config-set)
+      (($# == 2)) || die 'dashboard-config-set requires KEY VALUE.' "$EXIT_INVALID_ARGUMENT"
+      case "$1" in
+        session-timeout)
+          [[ "$2" =~ ^[0-9]+$ ]] && ((10#$2 >= 300 && 10#$2 <= 7200)) || die 'Session timeout must be 300-7200 seconds.' "$EXIT_VALIDATION"
+          dashboard_config_set_value DASHBOARD_SESSION_TIMEOUT "$2"
+          audit_event 'dashboard config set' SUCCESS "session_timeout=$2"
+          ok "Session timeout updated to $2 seconds."
+          ;;
+        read-only)
+          [[ "$2" == 0 || "$2" == 1 ]] || die 'read-only must be 0 or 1.' "$EXIT_VALIDATION"
+          dashboard_config_set_value DASHBOARD_READ_ONLY "$2"
+          audit_event 'dashboard config set' SUCCESS "read_only=$2"
+          ok "Dashboard read-only mode set to $2."
+          ;;
+        *) die 'Allowed dashboard settings: session-timeout, read-only.' "$EXIT_VALIDATION" ;;
+      esac
+      ;;
+    serverctl-config-set)
+      (($# == 2)) || die 'serverctl-config-set requires KEY VALUE.' "$EXIT_INVALID_ARGUMENT"
+      case "$1" in
+        default-php)
+          validate_php_version "$2" || die 'Unsupported PHP version.' "$EXIT_VALIDATION"
+          [[ "$SERVERCTL_TEST_MODE" == 1 || -x "/usr/sbin/php-fpm$2" || -x "/usr/bin/php-fpm$2" ]] || die "PHP $2 FPM is not installed." "$EXIT_SYSTEM"
+          serverctl_config_set_value DEFAULT_PHP_VERSION "$2"
+          audit_event 'serverctl config set' SUCCESS "default_php=$2"
+          ok "Default PHP version updated to $2."
+          ;;
+        backup-retention)
+          [[ "$2" =~ ^(7|14|30|90)$ ]] || die 'Backup retention must be 7, 14, 30, or 90 days.' "$EXIT_VALIDATION"
+          serverctl_config_set_value BACKUP_RETENTION "$2"
+          audit_event 'serverctl config set' SUCCESS "backup_retention=$2"
+          ok "Backup retention updated to $2 days."
+          ;;
+        *) die 'Allowed serverctl settings: default-php, backup-retention.' "$EXIT_VALIDATION" ;;
+      esac
+      ;;
     bot-protection-set)
       if [[ "$#" -eq 3 && "${3:-}" == --secret-stdin ]]; then
         local stdin_secret=''
@@ -489,6 +834,9 @@ DASHBOARD_PATH=/
 DASHBOARD_USER=$dashboard_user
 DASHBOARD_PASSWORD_HASH=$password_hash
 DASHBOARD_READ_ONLY=0
+DASHBOARD_SESSION_TIMEOUT=1800
+DASHBOARD_TOTP_ENABLED=0
+DASHBOARD_TOTP_SECRET=
 DASHBOARD_BOT_PROVIDER=none
 DASHBOARD_BOT_SITE_KEY=
 DASHBOARD_BOT_SECRET=
@@ -541,15 +889,23 @@ cmd_dashboard() {
     status) (($# == 0)) || die 'dashboard status accepts no arguments.' "$EXIT_INVALID_ARGUMENT"; dashboard_status ;;
     snapshot) (($# == 0)) || die 'dashboard snapshot accepts no arguments.' "$EXIT_INVALID_ARGUMENT"; dashboard_snapshot ;;
     websites) (($# == 0)) || die 'dashboard websites accepts no arguments.' "$EXIT_INVALID_ARGUMENT"; dashboard_websites ;;
+    databases) (($# == 0)) || die 'dashboard databases accepts no arguments.' "$EXIT_INVALID_ARGUMENT"; dashboard_databases ;;
+    sftp) (($# == 0)) || die 'dashboard sftp accepts no arguments.' "$EXIT_INVALID_ARGUMENT"; dashboard_sftp ;;
+    firewall) (($# == 0)) || die 'dashboard firewall accepts no arguments.' "$EXIT_INVALID_ARGUMENT"; dashboard_firewall ;;
+    nginx-global) (($# == 0)) || die 'dashboard nginx-global accepts no arguments.' "$EXIT_INVALID_ARGUMENT"; dashboard_nginx_global ;;
     backups) (($# == 0)) || die 'dashboard backups accepts no arguments.' "$EXIT_INVALID_ARGUMENT"; dashboard_backups ;;
     cron) (($# == 0)) || die 'dashboard cron accepts no arguments.' "$EXIT_INVALID_ARGUMENT"; dashboard_cron ;;
     cron-status) (($# == 0)) || die 'dashboard cron-status accepts no arguments.' "$EXIT_INVALID_ARGUMENT"; dashboard_cron_status ;;
     cron-logs) (($# == 2)) || die 'dashboard cron-logs requires ID and line limit.' "$EXIT_INVALID_ARGUMENT"; dashboard_cron_logs "$@" ;;
+    jobs) (($# == 0)) || die 'dashboard jobs accepts no arguments.' "$EXIT_INVALID_ARGUMENT"; dashboard_jobs ;;
+    job-log) (($# == 2)) || die 'dashboard job-log requires ID and line limit.' "$EXIT_INVALID_ARGUMENT"; dashboard_job_log "$@" ;;
     logs) dashboard_logs "$@" ;;
     action) dashboard_action "$@" ;;
     bot-protection) dashboard_bot_protection "$@" ;;
+    2fa) dashboard_2fa "$@" ;;
+    read-only) dashboard_read_only_cmd "$@" ;;
     install) dashboard_install "$@" ;;
     uninstall) dashboard_uninstall "$@" ;;
-    *) die 'Usage: serverctl dashboard <status|snapshot|websites|backups|cron|cron-status|cron-logs|bot-protection|logs|action|install|uninstall>' "$EXIT_INVALID_ARGUMENT" ;;
+    *) die 'Usage: serverctl dashboard <status|snapshot|websites|databases|sftp|firewall|nginx-global|backups|cron|cron-status|cron-logs|jobs|job-log|bot-protection|2fa|read-only|logs|action|install|uninstall>' "$EXIT_INVALID_ARGUMENT" ;;
   esac
 }

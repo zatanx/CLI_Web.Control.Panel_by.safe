@@ -14,20 +14,36 @@
         while (value >= 1024 && index < units.length - 1) { value /= 1024; index += 1; }
         return `${value >= 10 || index === 0 ? Math.round(value) : value.toFixed(1)} ${units[index]}`;
     };
+
     const confirmModal = qs('[data-confirm-modal]');
     const confirmMessage = qs('[data-confirm-message]', confirmModal || document);
     const confirmAccept = qs('[data-confirm-accept]', confirmModal || document);
     const confirmCancel = qs('[data-confirm-cancel]', confirmModal || document);
+    const confirmPasswordWrap = qs('[data-confirm-password-wrap]', confirmModal || document);
+    const confirmPasswordInput = qs('[data-confirm-password]', confirmModal || document);
+    const credsModal = qs('[data-creds-modal]');
+    const credsTitle = qs('[data-creds-title]', credsModal || document);
+    const credsList = qs('[data-creds-list]', credsModal || document);
+    const credsCopy = qs('[data-creds-copy]', credsModal || document);
+    const credsClose = qs('[data-creds-close]', credsModal || document);
+
     let confirmResolve = null;
+    let confirmNeedsPassword = false;
     let previousFocus = null;
     let botSettingsDirty = false;
     let toastTimer = null;
+    let installedPhpVersions = ['8.3'];
+    let websitesCache = [];
+    let activeWebsiteDomain = '';
+    let activeJobPoll = null;
+    let activeJobId = '';
+    let lastCredentialsText = '';
 
     const showToast = (message, isError = false) => {
         const toast = qs('[data-toast]');
         if (!toast) return;
         toast.textContent = message;
-        toast.style.background = isError ? '#a33243' : '#1f2f49';
+        toast.classList.toggle('is-error', isError);
         toast.classList.add('show');
         if (toastTimer) window.clearTimeout(toastTimer);
         toastTimer = window.setTimeout(() => { toast.classList.remove('show'); toastTimer = null; }, 3500);
@@ -35,56 +51,99 @@
 
     const closeConfirmModal = (confirmed) => {
         if (!confirmModal || !confirmResolve) return;
+        const password = confirmPasswordInput?.value || '';
+        if (confirmed && confirmNeedsPassword && !password) {
+            showToast('Please enter your current Dashboard password.', true);
+            confirmPasswordInput?.focus();
+            return;
+        }
         const resolve = confirmResolve;
         confirmResolve = null;
+        confirmNeedsPassword = false;
         confirmModal.hidden = true;
         confirmModal.setAttribute('aria-hidden', 'true');
+        if (confirmPasswordWrap) confirmPasswordWrap.hidden = true;
+        if (confirmPasswordInput) confirmPasswordInput.value = '';
         body.classList.remove('modal-open');
         previousFocus?.focus();
         previousFocus = null;
-        resolve(confirmed);
+        resolve(confirmed ? { ok: true, password } : { ok: false, password: '' });
     };
 
-    const showConfirmModal = (message) => {
-        if (!confirmModal) return Promise.resolve(window.confirm(message));
+    const showConfirmModal = (message, requirePassword = false) => {
+        if (!confirmModal) return Promise.resolve({ ok: window.confirm(message), password: '' });
         previousFocus = document.activeElement;
+        confirmNeedsPassword = requirePassword;
         confirmMessage.textContent = message;
+        if (confirmPasswordWrap) confirmPasswordWrap.hidden = !requirePassword;
+        if (confirmPasswordInput) confirmPasswordInput.value = '';
         confirmModal.hidden = false;
         confirmModal.setAttribute('aria-hidden', 'false');
         body.classList.add('modal-open');
-        window.requestAnimationFrame(() => confirmAccept?.focus());
+        window.requestAnimationFrame(() => (requirePassword ? confirmPasswordInput : confirmAccept)?.focus());
         return new Promise((resolve) => { confirmResolve = resolve; });
     };
 
     confirmAccept?.addEventListener('click', () => closeConfirmModal(true));
     confirmCancel?.addEventListener('click', () => closeConfirmModal(false));
-    confirmModal?.addEventListener('click', (event) => {
-        if (event.target === confirmModal) closeConfirmModal(false);
-    });
+    confirmPasswordInput?.addEventListener('keydown', (event) => { if (event.key === 'Enter') { event.preventDefault(); closeConfirmModal(true); } });
+    confirmModal?.addEventListener('click', (event) => { if (event.target === confirmModal) closeConfirmModal(false); });
     document.addEventListener('keydown', (event) => {
         if (event.key === 'Escape' && confirmResolve) closeConfirmModal(false);
+        if (event.key === 'Escape' && credsModal && !credsModal.hidden) closeCredsModal();
     });
 
-    const setText = (selector, value) => {
-        const element = qs(selector);
-        if (element) element.textContent = escapeText(value);
+    const showCredsModal = (title, credentials) => {
+        if (!credsModal || !credsList || !credentials) return;
+        if (credsTitle) credsTitle.textContent = title;
+        credsList.replaceChildren();
+        const lines = [];
+        Object.entries(credentials).forEach(([key, value]) => {
+            const row = document.createElement('div');
+            const dt = document.createElement('dt'); dt.textContent = key;
+            const dd = document.createElement('dd'); dd.textContent = escapeText(value);
+            row.append(dt, dd);
+            credsList.appendChild(row);
+            lines.push(`${key}: ${value}`);
+        });
+        lastCredentialsText = lines.join('\n');
+        credsModal.hidden = false;
+        credsModal.setAttribute('aria-hidden', 'false');
+        body.classList.add('modal-open');
     };
 
+    const closeCredsModal = () => {
+        if (!credsModal) return;
+        credsModal.hidden = true;
+        credsModal.setAttribute('aria-hidden', 'true');
+        lastCredentialsText = '';
+        body.classList.remove('modal-open');
+    };
+
+    credsClose?.addEventListener('click', closeCredsModal);
+    credsModal?.addEventListener('click', (event) => { if (event.target === credsModal) closeCredsModal(); });
+    credsCopy?.addEventListener('click', async () => {
+        if (!lastCredentialsText) return;
+        try { await navigator.clipboard.writeText(lastCredentialsText); showToast('Credentials copied to clipboard.'); }
+        catch { showToast('Unable to copy automatically; please select and copy manually.', true); }
+    });
+
+    qsa('[data-copy-target]').forEach((button) => button.addEventListener('click', async () => {
+        const input = qs(button.dataset.copyTarget);
+        if (!input?.value) return;
+        try { await navigator.clipboard.writeText(input.value); showToast('Copied to clipboard.'); }
+        catch { input.select(); showToast('Selected text for manual copy.'); }
+    }));
+
+    const setText = (selector, value) => { const element = qs(selector); if (element) element.textContent = escapeText(value); };
     const getPath = (object, path) => path.split('.').reduce((value, key) => value?.[key], object);
 
     const parseApiResponse = async (response, request) => {
         const raw = await response.text();
         let data;
-        try {
-            data = raw === '' ? {} : JSON.parse(raw);
-        } catch (error) {
-            console.error('[Dashboard API] Invalid JSON response', {
-                request,
-                status: response.status,
-                statusText: response.statusText,
-                body: raw.slice(0, 2000),
-                error,
-            });
+        try { data = raw === '' ? {} : JSON.parse(raw); }
+        catch (error) {
+            console.error('[Dashboard API] Invalid JSON response', { request, status: response.status, body: raw.slice(0, 2000), error });
             throw new Error(`API returned invalid JSON (HTTP ${response.status}).`);
         }
         if (response.status === 401) {
@@ -92,12 +151,7 @@
             throw new Error('Session expired. Redirecting to login…');
         }
         if (!response.ok || data.status === 'error') {
-            console.error('[Dashboard API] Request failed', {
-                request,
-                status: response.status,
-                statusText: response.statusText,
-                response: data,
-            });
+            console.error('[Dashboard API] Request failed', { request, status: response.status, response: data });
             throw new Error(data.message || `Request failed (HTTP ${response.status}).`);
         }
         return data;
@@ -106,30 +160,38 @@
     const apiGet = async (resource, params = {}) => {
         const query = new URLSearchParams({ resource, ...params });
         const request = `GET ${apiUrl}?${query}`;
-        try {
-            const response = await fetch(`${apiUrl}?${query}`, { credentials: 'same-origin', headers: { Accept: 'application/json' } });
-            return await parseApiResponse(response, request);
-        } catch (error) {
-            console.error('[Dashboard API] GET error', { request, error });
-            throw error;
-        }
+        const response = await fetch(`${apiUrl}?${query}`, { credentials: 'same-origin', headers: { Accept: 'application/json' } });
+        return await parseApiResponse(response, request);
     };
 
     const apiPost = async (action, target = '', confirmed = false, extra = {}) => {
         const form = new URLSearchParams({ action, target, confirmed: confirmed ? '1' : '0', csrf_token: csrfToken, ...extra });
         const request = `POST ${apiUrl}`;
-        try {
-            const response = await fetch(apiUrl, { method: 'POST', credentials: 'same-origin', headers: { 'Content-Type': 'application/x-www-form-urlencoded', Accept: 'application/json' }, body: form });
-            return await parseApiResponse(response, request);
-        } catch (error) {
-            console.error('[Dashboard API] POST error', { request, error });
-            throw error;
-        }
+        const response = await fetch(apiUrl, { method: 'POST', credentials: 'same-origin', headers: { 'Content-Type': 'application/x-www-form-urlencoded', Accept: 'application/json' }, body: form });
+        return await parseApiResponse(response, request);
+    };
+
+    const populatePhpSelects = (versions, defaultVersion) => {
+        installedPhpVersions = Array.isArray(versions) && versions.length ? versions : [defaultVersion || '8.3'];
+        ['[data-website-add-php]', '[data-wm-php]', '[data-default-php-select]'].forEach((selector) => {
+            const select = qs(selector);
+            if (!select) return;
+            const current = select.value;
+            select.replaceChildren();
+            installedPhpVersions.forEach((v) => {
+                const option = document.createElement('option');
+                option.value = v; option.textContent = `PHP ${v}`;
+                select.appendChild(option);
+            });
+            if (current && installedPhpVersions.includes(current)) select.value = current;
+            else if (defaultVersion && installedPhpVersions.includes(defaultVersion)) select.value = defaultVersion;
+        });
     };
 
     const renderStatus = (data) => {
         const server = data.server || {};
         const services = data.services || {};
+        const settings = data.settings || {};
         setText('[data-value="cpu"]', `${server.cpu ?? 0}%`);
         setText('[data-value="ram"]', `${server.ram ?? 0}%`);
         setText('[data-value="disk"]', `${server.disk ?? 0}%`);
@@ -155,6 +217,20 @@
             element.textContent = val === undefined || val === null ? '—' : escapeText(val);
         });
         setText('[data-php-version]', data.php?.default_version || '—');
+        setText('[data-php-installed]', (data.php?.installed_versions || []).join(', ') || '—');
+        populatePhpSelects(data.php?.installed_versions, data.php?.default_version);
+
+        const totpEnabled = settings.totp_enabled === 'yes';
+        setText('[data-settings-totp-status]', totpEnabled ? 'Enabled' : 'Disabled');
+        if (qs('[data-totp-disabled-box]')) qs('[data-totp-disabled-box]').hidden = totpEnabled;
+        if (qs('[data-totp-enabled-box]')) qs('[data-totp-enabled-box]').hidden = !totpEnabled;
+        const retentionSelect = qs('[data-settings-retention]');
+        if (retentionSelect && settings.backup_retention) retentionSelect.value = String(settings.backup_retention);
+        const timeoutInput = qs('[data-settings-timeout]');
+        if (timeoutInput && settings.session_timeout && document.activeElement !== timeoutInput) {
+            timeoutInput.value = String(Math.round(Number(settings.session_timeout) / 60));
+        }
+
         const bot = data.bot_protection || {};
         const botProvider = qs('[data-bot-provider]');
         const botSiteKey = qs('[data-bot-site-key]');
@@ -168,6 +244,7 @@
         const botSecret = qs('[data-bot-secret]');
         if (botSecret && !botSettingsDirty) botSecret.value = '';
         [botSiteKey, botSecret].forEach((element) => { if (element) element.disabled = botProvider?.value === 'none'; });
+
         Object.entries(server).forEach(([key, value]) => setText(`[data-info="${key}"]`, value));
         const score = Number(data.security?.score || 0);
         const health = qs('[data-health]');
@@ -201,17 +278,389 @@
         if (!root) return;
         root.replaceChildren();
         if (!events.length) { root.innerHTML = '<tr><td colspan="3" class="empty-state">No events recorded yet.</td></tr>'; return; }
-        events.slice(0, 8).forEach((event) => { const row = document.createElement('tr'); [event.time, event.action, event.result].forEach((value) => { const cell = document.createElement('td'); cell.textContent = escapeText(value); row.appendChild(cell); }); root.appendChild(row); });
+        events.slice(0, 8).forEach((event) => {
+            const row = document.createElement('tr');
+            [event.time, event.action, event.result].forEach((value) => { const cell = document.createElement('td'); cell.textContent = escapeText(value); row.appendChild(cell); });
+            root.appendChild(row);
+        });
+    };
+
+    // --- Websites & SSL ---
+    const openWebsiteManage = (site) => {
+        const panel = qs('[data-website-manage]');
+        if (!panel) return;
+        activeWebsiteDomain = site.domain;
+        panel.hidden = false;
+        setText('[data-website-manage-title]', `Manage ${site.domain}`);
+        setText('[data-website-manage-meta]', `User: ${site.user || '—'} · Root: ${site.document_root || '—'} · SFTP: ${site.sftp_enabled === 'yes' ? 'Enabled' : 'Disabled'}`);
+        if (qs('[data-wm-folder]')) qs('[data-wm-folder]').value = site.web_folder || '';
+        if (qs('[data-wm-php]')) qs('[data-wm-php]').value = site.php_version || installedPhpVersions[0];
+        if (qs('[data-wm-upload]')) qs('[data-wm-upload]').value = site.upload_limit || '32m';
+        if (qs('[data-wm-rate]')) qs('[data-wm-rate]').value = site.rate_burst || '40';
+        if (qs('[data-wm-cache]')) qs('[data-wm-cache]').value = site.static_cache || 'off';
+        if (qs('[data-wm-csp]')) qs('[data-wm-csp]').value = site.csp || '';
+        setText('[data-wm-access-mode]', site.access_mode || 'open');
+        panel.scrollIntoView({ behavior: 'smooth', block: 'start' });
     };
 
     const loadWebsites = async () => {
         try {
-            const result = await apiGet('websites'); const root = qs('[data-websites]'); if (!root) return; root.replaceChildren();
-            if (!result.data?.length) { root.innerHTML = '<tr><td colspan="6" class="empty-state">No websites registered.</td></tr>'; return; }
-            result.data.forEach((site) => { const row = document.createElement('tr'); [site.domain, site.status, site.https === 'yes' ? 'Enabled' : 'No', site.php_version, site.ssl_days < 0 ? '—' : site.ssl_days, site.document_root].forEach((value) => { const cell = document.createElement('td'); cell.textContent = escapeText(value); row.appendChild(cell); }); root.appendChild(row); });
+            const result = await apiGet('websites');
+            websitesCache = Array.isArray(result.data) ? result.data : [];
+            const root = qs('[data-websites]');
+            if (root) {
+                root.replaceChildren();
+                if (!websitesCache.length) { root.innerHTML = '<tr><td colspan="7" class="empty-state">No websites registered.</td></tr>'; }
+                else {
+                    websitesCache.forEach((site) => {
+                        const row = document.createElement('tr');
+                        [site.domain, site.status, site.https === 'yes' ? 'Enabled' : 'No', site.php_version, site.ssl_days < 0 ? '—' : site.ssl_days, site.document_root].forEach((value) => {
+                            const cell = document.createElement('td'); cell.textContent = escapeText(value); row.appendChild(cell);
+                        });
+                        const actions = document.createElement('td');
+                        const manageBtn = document.createElement('button');
+                        manageBtn.type = 'button'; manageBtn.className = 'button button-secondary button-small'; manageBtn.textContent = 'Manage'; manageBtn.dataset.websiteManageBtn = site.domain;
+                        const removeBtn = document.createElement('button');
+                        removeBtn.type = 'button'; removeBtn.className = 'button button-danger button-small'; removeBtn.textContent = 'Remove'; removeBtn.dataset.websiteRemoveBtn = site.domain;
+                        actions.append(manageBtn, removeBtn); row.appendChild(actions); root.appendChild(row);
+                    });
+                }
+            }
+            const sslRoot = qs('[data-ssl-list]');
+            const sslSelect = qs('[data-ssl-domain]');
+            if (sslRoot) {
+                sslRoot.replaceChildren();
+                if (!websitesCache.length) sslRoot.innerHTML = '<tr><td colspan="3" class="empty-state">No websites registered.</td></tr>';
+                else websitesCache.forEach((site) => {
+                    const row = document.createElement('tr');
+                    [site.domain, site.https === 'yes' ? 'Enabled' : 'HTTP only', site.ssl_days < 0 ? '—' : `${site.ssl_days} days`].forEach((value) => {
+                        const cell = document.createElement('td'); cell.textContent = escapeText(value); row.appendChild(cell);
+                    });
+                    sslRoot.appendChild(row);
+                });
+            }
+            if (sslSelect) {
+                sslSelect.replaceChildren();
+                const candidates = websitesCache.filter((s) => s.https !== 'yes' && s.domain !== 'localhost' && !/^[0-9.]+$/.test(s.domain));
+                if (!candidates.length) {
+                    const opt = document.createElement('option'); opt.value = ''; opt.textContent = 'No eligible HTTP domains'; sslSelect.appendChild(opt);
+                } else {
+                    candidates.forEach((s) => { const opt = document.createElement('option'); opt.value = s.domain; opt.textContent = s.domain; sslSelect.appendChild(opt); });
+                }
+            }
+            if (activeWebsiteDomain) {
+                const updated = websitesCache.find((s) => s.domain === activeWebsiteDomain);
+                if (updated) openWebsiteManage(updated);
+                else if (qs('[data-website-manage]')) qs('[data-website-manage]').hidden = true;
+            }
         } catch (error) { showToast(error.message, true); }
     };
 
+    qs('[data-websites-refresh]')?.addEventListener('click', loadWebsites);
+    qs('[data-ssl-refresh]')?.addEventListener('click', loadWebsites);
+    qs('[data-website-manage-close]')?.addEventListener('click', () => { activeWebsiteDomain = ''; if (qs('[data-website-manage]')) qs('[data-website-manage]').hidden = true; });
+    qs('[data-websites]')?.addEventListener('click', async (event) => {
+        const manageBtn = event.target.closest('button[data-website-manage-btn]');
+        if (manageBtn) {
+            const site = websitesCache.find((s) => s.domain === manageBtn.dataset.websiteManageBtn);
+            if (site) openWebsiteManage(site);
+            return;
+        }
+        const removeBtn = event.target.closest('button[data-website-remove-btn]');
+        if (removeBtn) {
+            const domain = removeBtn.dataset.websiteRemoveBtn;
+            const confirmRes = await showConfirmModal(`Permanently remove website ${domain}, its files, pool, and cron jobs? (A backup will be created first.)`, true);
+            if (!confirmRes.ok) return;
+            removeBtn.disabled = true;
+            try {
+                await apiPost('website-remove', domain, true, { current_password: confirmRes.password });
+                showToast(`Website ${domain} removed.`);
+                if (activeWebsiteDomain === domain) { activeWebsiteDomain = ''; if (qs('[data-website-manage]')) qs('[data-website-manage]').hidden = true; }
+                await loadWebsites(); await loadSnapshot();
+            } catch (error) { showToast(error.message, true); }
+            finally { removeBtn.disabled = false; }
+        }
+    });
+
+    qs('[data-website-add-form]')?.addEventListener('submit', async (event) => {
+        event.preventDefault();
+        const domain = qs('[data-website-add-domain]')?.value.trim() || '';
+        const phpVersion = qs('[data-website-add-php]')?.value || installedPhpVersions[0];
+        const folder = (qs('[data-website-add-folder]')?.value.trim() || '').replace(/\/+$/, '');
+        if (!domain) return;
+        const confirmRes = await showConfirmModal(`Create isolated website ${domain} with PHP ${phpVersion}?`);
+        if (!confirmRes.ok) return;
+        const btn = event.target.querySelector('button[type="submit"]');
+        if (btn) btn.disabled = true;
+        try {
+            const res = await apiPost('website-add', domain, true, { php_version: phpVersion, folder });
+            showToast(`Website ${domain} created.`);
+            event.target.reset();
+            if (res.credentials) showCredsModal(`Website ${domain} — SFTP Credentials`, res.credentials);
+            await loadWebsites(); await loadSnapshot();
+        } catch (error) { showToast(error.message, true); }
+        finally { if (btn) btn.disabled = false; }
+    });
+
+    qs('[data-website-root-form]')?.addEventListener('submit', async (event) => {
+        event.preventDefault();
+        if (!activeWebsiteDomain) return;
+        const folder = (qs('[data-wm-folder]')?.value.trim() || '').replace(/\/+$/, '');
+        const confirmRes = await showConfirmModal(`Update document root of ${activeWebsiteDomain} to public/${folder || ''}?`);
+        if (!confirmRes.ok) return;
+        try { await apiPost('website-root', activeWebsiteDomain, true, { folder }); showToast('Document root updated.'); await loadWebsites(); }
+        catch (error) { showToast(error.message, true); }
+    });
+
+    qs('[data-website-php-form]')?.addEventListener('submit', async (event) => {
+        event.preventDefault();
+        if (!activeWebsiteDomain) return;
+        const phpVersion = qs('[data-wm-php]')?.value || '';
+        const confirmRes = await showConfirmModal(`Switch ${activeWebsiteDomain} to PHP ${phpVersion}?`);
+        if (!confirmRes.ok) return;
+        try { await apiPost('website-php-set', activeWebsiteDomain, true, { php_version: phpVersion }); showToast(`PHP version updated to ${phpVersion}.`); await loadWebsites(); }
+        catch (error) { showToast(error.message, true); }
+    });
+
+    qsa('[data-wm-save-nginx]').forEach((btn) => btn.addEventListener('click', async () => {
+        if (!activeWebsiteDomain) return;
+        const key = btn.dataset.wmSaveNginx;
+        const value = key === 'upload-limit' ? qs('[data-wm-upload]')?.value.trim()
+            : key === 'rate-limit' ? qs('[data-wm-rate]')?.value.trim()
+            : qs('[data-wm-cache]')?.value;
+        const confirmRes = await showConfirmModal(`Set ${key} = ${value} for ${activeWebsiteDomain}?`);
+        if (!confirmRes.ok) return;
+        btn.disabled = true;
+        try { await apiPost('website-nginx-set', activeWebsiteDomain, true, { key, value }); showToast('Website Nginx setting saved.'); await loadWebsites(); }
+        catch (error) { showToast(error.message, true); }
+        finally { btn.disabled = false; }
+    }));
+
+    const accessActionSel = qs('[data-wm-access-action]');
+    const accessCidrWrap = qs('[data-wm-access-cidr-wrap]');
+    accessActionSel?.addEventListener('change', () => { if (accessCidrWrap) accessCidrWrap.hidden = accessActionSel.value === 'clear'; });
+
+    qs('[data-website-access-form]')?.addEventListener('submit', async (event) => {
+        event.preventDefault();
+        if (!activeWebsiteDomain) return;
+        const mode = accessActionSel?.value || 'clear';
+        const cidr = qs('[data-wm-access-cidr]')?.value.trim() || '';
+        if (mode !== 'clear' && !cidr) { showToast('Enter an IP or CIDR address.', true); return; }
+        const confirmRes = await showConfirmModal(`Apply Nginx access rule (${mode}${cidr && mode !== 'clear' ? ' ' + cidr : ''}) to ${activeWebsiteDomain}?`);
+        if (!confirmRes.ok) return;
+        try { await apiPost('website-access-set', activeWebsiteDomain, true, { mode, cidr }); showToast('Access rules updated.'); await loadWebsites(); }
+        catch (error) { showToast(error.message, true); }
+    });
+
+    qs('[data-website-csp-form]')?.addEventListener('submit', async (event) => {
+        event.preventDefault();
+        if (!activeWebsiteDomain) return;
+        const policy = qs('[data-wm-csp]')?.value.trim() || '';
+        if (!policy) return;
+        const confirmRes = await showConfirmModal(`Replace Content-Security-Policy for ${activeWebsiteDomain}?`);
+        if (!confirmRes.ok) return;
+        try { await apiPost('website-csp-set', activeWebsiteDomain, true, { policy }); showToast('CSP updated.'); await loadWebsites(); }
+        catch (error) { showToast(error.message, true); }
+    });
+
+    qs('[data-ssl-enable-form]')?.addEventListener('submit', async (event) => {
+        event.preventDefault();
+        const domain = qs('[data-ssl-domain]')?.value || '';
+        const email = qs('[data-ssl-email]')?.value.trim() || '';
+        if (!domain) { showToast('Select an eligible HTTP domain first.', true); return; }
+        const confirmRes = await showConfirmModal(`Request a Let's Encrypt HTTPS certificate for ${domain}?`);
+        if (!confirmRes.ok) return;
+        try {
+            const res = await apiPost('ssl-enable', domain, true, { email });
+            showToast(`SSL job started for ${domain}.`);
+            if (res.job_id) openJobsSectionAndWatch(res.job_id);
+        } catch (error) { showToast(error.message, true); }
+    });
+
+    // --- Nginx Global ---
+    const loadNginxGlobal = async () => {
+        try {
+            const res = await apiGet('nginx-global');
+            const d = res.data || {};
+            setText('[data-nginx-info="version"]', d.version || '—');
+            setText('[data-nginx-info="config_valid"]', d.config_valid === 'yes' ? 'VALID' : 'INVALID');
+            setText('[data-nginx-info="http2"]', d.http2 || '—');
+            setText('[data-nginx-info="http3"]', d.http3 || '—');
+            qsa('[data-nginx-global]').forEach((el) => {
+                const k = el.dataset.nginxGlobal;
+                if (d[k] !== undefined && document.activeElement !== el) el.value = String(d[k]);
+            });
+        } catch (error) { showToast(error.message, true); }
+    };
+    qs('[data-nginx-refresh]')?.addEventListener('click', loadNginxGlobal);
+    qsa('[data-nginx-save]').forEach((btn) => btn.addEventListener('click', async () => {
+        const key = btn.dataset.nginxSave;
+        const value = qs(`[data-nginx-global="${key}"]`)?.value.trim() || '';
+        if (!value) return;
+        const confirmRes = await showConfirmModal(`Update Nginx global setting ${key} = ${value}?`);
+        if (!confirmRes.ok) return;
+        btn.disabled = true;
+        try { await apiPost('nginx-global-set', '', true, { key, value }); showToast(`Nginx ${key} updated.`); await loadNginxGlobal(); }
+        catch (error) { showToast(error.message, true); }
+        finally { btn.disabled = false; }
+    }));
+
+    // --- Default PHP ---
+    qs('[data-default-php-form]')?.addEventListener('submit', async (event) => {
+        event.preventDefault();
+        const value = qs('[data-default-php-select]')?.value || '';
+        const confirmRes = await showConfirmModal(`Set default PHP version for new websites to PHP ${value}?`);
+        if (!confirmRes.ok) return;
+        try { await apiPost('serverctl-config-set', '', true, { key: 'default-php', value }); showToast(`Default PHP updated to ${value}.`); await loadSnapshot(); }
+        catch (error) { showToast(error.message, true); }
+    });
+
+    // --- Databases ---
+    const loadDatabases = async () => {
+        const root = qs('[data-databases]');
+        if (!root) return;
+        try {
+            const res = await apiGet('databases');
+            const list = Array.isArray(res.data) ? res.data : [];
+            root.replaceChildren();
+            if (!list.length) { root.innerHTML = '<tr><td colspan="4" class="empty-state">No databases registered.</td></tr>'; return; }
+            list.forEach((db) => {
+                const row = document.createElement('tr');
+                [db.name, db.user, db.created_at].forEach((v) => { const td = document.createElement('td'); td.textContent = escapeText(v); row.appendChild(td); });
+                const td = document.createElement('td');
+                const del = document.createElement('button');
+                del.type = 'button'; del.className = 'button button-danger button-small'; del.textContent = 'Delete'; del.dataset.dbDelete = db.name;
+                td.appendChild(del); row.appendChild(td); root.appendChild(row);
+            });
+        } catch (error) { showToast(error.message, true); }
+    };
+    qs('[data-databases-refresh]')?.addEventListener('click', loadDatabases);
+    qs('[data-db-create-form]')?.addEventListener('submit', async (event) => {
+        event.preventDefault();
+        const name = qs('[data-db-create-name]')?.value.trim() || '';
+        if (!name) return;
+        const confirmRes = await showConfirmModal(`Create MariaDB database "${name}" and a dedicated localhost user?`);
+        if (!confirmRes.ok) return;
+        try {
+            const res = await apiPost('database-create', name, true);
+            showToast(`Database ${name} created.`);
+            event.target.reset();
+            if (res.credentials) showCredsModal(`Database ${name} — Credentials`, res.credentials);
+            await loadDatabases();
+        } catch (error) { showToast(error.message, true); }
+    });
+    qs('[data-databases]')?.addEventListener('click', async (event) => {
+        const btn = event.target.closest('button[data-db-delete]');
+        if (!btn) return;
+        const name = btn.dataset.dbDelete;
+        const confirmRes = await showConfirmModal(`Permanently drop database "${name}" and its MariaDB user? (A backup will be created first.)`, true);
+        if (!confirmRes.ok) return;
+        btn.disabled = true;
+        try { await apiPost('database-remove', name, true, { current_password: confirmRes.password }); showToast(`Database ${name} removed.`); await loadDatabases(); }
+        catch (error) { showToast(error.message, true); }
+        finally { btn.disabled = false; }
+    });
+
+    // --- SFTP ---
+    const loadSftp = async () => {
+        const root = qs('[data-sftp-list]');
+        if (!root) return;
+        try {
+            const res = await apiGet('sftp');
+            const list = Array.isArray(res.data) ? res.data : [];
+            root.replaceChildren();
+            if (!list.length) { root.innerHTML = '<tr><td colspan="6" class="empty-state">No SFTP accounts configured.</td></tr>'; return; }
+            list.forEach((item) => {
+                const row = document.createElement('tr');
+                [item.domain, item.user, item.enabled === 'yes' ? 'Enabled' : 'Disabled', item.port, item.root].forEach((v) => {
+                    const td = document.createElement('td'); td.textContent = escapeText(v); row.appendChild(td);
+                });
+                const td = document.createElement('td');
+                const toggle = document.createElement('button');
+                toggle.type = 'button'; toggle.className = 'button button-secondary button-small';
+                toggle.textContent = item.enabled === 'yes' ? 'Disable' : 'Enable';
+                toggle.dataset.sftpAction = item.enabled === 'yes' ? 'sftp-disable' : 'sftp-enable';
+                toggle.dataset.sftpDomain = item.domain;
+                td.appendChild(toggle);
+                if (item.enabled === 'yes') {
+                    const pw = document.createElement('button');
+                    pw.type = 'button'; pw.className = 'button button-secondary button-small'; pw.textContent = 'Reset Password';
+                    pw.dataset.sftpAction = 'sftp-password'; pw.dataset.sftpDomain = item.domain;
+                    td.appendChild(pw);
+                }
+                row.appendChild(td); root.appendChild(row);
+            });
+        } catch (error) { showToast(error.message, true); }
+    };
+    qs('[data-sftp-refresh]')?.addEventListener('click', loadSftp);
+    qs('[data-sftp-list]')?.addEventListener('click', async (event) => {
+        const btn = event.target.closest('button[data-sftp-action]');
+        if (!btn) return;
+        const action = btn.dataset.sftpAction;
+        const domain = btn.dataset.sftpDomain;
+        const label = action === 'sftp-disable' ? `Disable SFTP for ${domain}?` : action === 'sftp-enable' ? `Enable SFTP and generate a new password for ${domain}?` : `Reset SFTP password for ${domain}?`;
+        const confirmRes = await showConfirmModal(label);
+        if (!confirmRes.ok) return;
+        btn.disabled = true;
+        try {
+            const res = await apiPost(action, domain, true);
+            showToast('SFTP updated.');
+            if (res.credentials) showCredsModal(`SFTP Credentials — ${domain}`, res.credentials);
+            await loadSftp();
+        } catch (error) { showToast(error.message, true); }
+        finally { btn.disabled = false; }
+    });
+
+    // --- Firewall ---
+    const loadFirewall = async () => {
+        const root = qs('[data-firewall-rules]');
+        if (!root) return;
+        try {
+            const res = await apiGet('firewall');
+            const rules = Array.isArray(res.data?.rules) ? res.data.rules : [];
+            root.replaceChildren();
+            if (!rules.length) { root.innerHTML = '<tr><td colspan="5" class="empty-state">No UFW rules found.</td></tr>'; return; }
+            rules.forEach((rule) => {
+                const row = document.createElement('tr');
+                [rule.number, rule.to, rule.action, rule.from].forEach((v) => { const td = document.createElement('td'); td.textContent = escapeText(v); row.appendChild(td); });
+                const td = document.createElement('td');
+                if (rule.protected === 'yes') {
+                    const badge = document.createElement('span'); badge.className = 'badge badge-info'; badge.textContent = 'Protected';
+                    td.appendChild(badge);
+                } else {
+                    const del = document.createElement('button');
+                    del.type = 'button'; del.className = 'button button-danger button-small'; del.textContent = 'Delete';
+                    del.dataset.fwDelete = String(rule.number); del.dataset.fwLabel = `${rule.to} (${rule.from})`;
+                    td.appendChild(del);
+                }
+                row.appendChild(td); root.appendChild(row);
+            });
+        } catch (error) { showToast(error.message, true); }
+    };
+    qs('[data-firewall-refresh]')?.addEventListener('click', loadFirewall);
+    qs('[data-firewall-add-form]')?.addEventListener('submit', async (event) => {
+        event.preventDefault();
+        const port = qs('[data-fw-port]')?.value.trim() || '';
+        const protocol = qs('[data-fw-protocol]')?.value || 'tcp';
+        const source = qs('[data-fw-source]')?.value.trim() || 'any';
+        const confirmRes = await showConfirmModal(`Allow ${port}/${protocol} from ${source}?`);
+        if (!confirmRes.ok) return;
+        try { await apiPost('firewall-add', '', true, { port, protocol, source }); showToast('Firewall rule added.'); event.target.reset(); await loadFirewall(); }
+        catch (error) { showToast(error.message, true); }
+    });
+    qs('[data-firewall-rules]')?.addEventListener('click', async (event) => {
+        const btn = event.target.closest('button[data-fw-delete]');
+        if (!btn) return;
+        const num = btn.dataset.fwDelete;
+        const confirmRes = await showConfirmModal(`Delete UFW rule #${num} (${btn.dataset.fwLabel})?`, true);
+        if (!confirmRes.ok) return;
+        btn.disabled = true;
+        try { await apiPost('firewall-remove', num, true, { current_password: confirmRes.password }); showToast('Firewall rule deleted.'); await loadFirewall(); }
+        catch (error) { showToast(error.message, true); }
+        finally { btn.disabled = false; }
+    });
+
+    // --- Backups ---
     const loadBackups = async () => {
         const root = qs('[data-backups]');
         if (!root) return;
@@ -225,25 +674,104 @@
                 const row = document.createElement('tr');
                 [backup.name, formatBytes(backup.size), backup.created].forEach((value) => { const cell = document.createElement('td'); cell.textContent = escapeText(value); row.appendChild(cell); });
                 const actions = document.createElement('td');
-                const button = document.createElement('button');
-                button.type = 'button'; button.className = 'button button-danger button-small'; button.textContent = 'Delete'; button.dataset.backupDelete = backup.name;
-                actions.appendChild(button); row.appendChild(actions); root.appendChild(row);
+                if (/^serverctl-(website|database)-.+\.tar\.gz$/.test(backup.name)) {
+                    const restoreBtn = document.createElement('button');
+                    restoreBtn.type = 'button'; restoreBtn.className = 'button button-secondary button-small'; restoreBtn.textContent = 'Restore'; restoreBtn.dataset.backupRestore = backup.name;
+                    actions.appendChild(restoreBtn);
+                }
+                const delBtn = document.createElement('button');
+                delBtn.type = 'button'; delBtn.className = 'button button-danger button-small'; delBtn.textContent = 'Delete'; delBtn.dataset.backupDelete = backup.name;
+                actions.appendChild(delBtn); row.appendChild(actions); root.appendChild(row);
             });
         } catch (error) { root.innerHTML = '<tr><td colspan="4" class="empty-state">Unable to load backups.</td></tr>'; showToast(error.message, true); }
     };
-
     qs('[data-backup-refresh]')?.addEventListener('click', loadBackups);
     qs('[data-backups]')?.addEventListener('click', async (event) => {
-        const button = event.target.closest('button[data-backup-delete]');
-        if (!button) return;
-        const name = button.dataset.backupDelete || '';
-        if (!(await showConfirmModal(`Permanently delete backup ${name}?`))) return;
-        button.disabled = true;
-        try { await apiPost('backup-delete', name, true); showToast('Backup deleted.'); await loadBackups(); }
+        const restoreBtn = event.target.closest('button[data-backup-restore]');
+        if (restoreBtn) {
+            const name = restoreBtn.dataset.backupRestore;
+            const confirmRes = await showConfirmModal(`Restore backup ${name}? Existing website or database data will be replaced.`, true);
+            if (!confirmRes.ok) return;
+            restoreBtn.disabled = true;
+            try {
+                const res = await apiPost('backup-restore', name, true, { current_password: confirmRes.password });
+                showToast('Restore job started.');
+                if (res.job_id) openJobsSectionAndWatch(res.job_id);
+            } catch (error) { showToast(error.message, true); }
+            finally { restoreBtn.disabled = false; }
+            return;
+        }
+        const delBtn = event.target.closest('button[data-backup-delete]');
+        if (!delBtn) return;
+        const name = delBtn.dataset.backupDelete || '';
+        const confirmRes = await showConfirmModal(`Permanently delete backup ${name}?`, true);
+        if (!confirmRes.ok) return;
+        delBtn.disabled = true;
+        try { await apiPost('backup-delete', name, true, { current_password: confirmRes.password }); showToast('Backup deleted.'); await loadBackups(); }
         catch (error) { showToast(error.message, true); }
-        finally { button.disabled = false; }
+        finally { delBtn.disabled = false; }
     });
 
+    // --- Background Jobs ---
+    const stopJobPoll = () => { if (activeJobPoll) { window.clearInterval(activeJobPoll); activeJobPoll = null; } };
+    const statusBadgeClass = (status) => status === 'SUCCESS' ? 'badge badge-ok' : status === 'FAILED' ? 'badge badge-bad' : 'badge badge-warn';
+
+    const loadJobLog = async (id) => {
+        const panel = qs('[data-job-log-panel]');
+        if (!panel || !id) return;
+        activeJobId = id;
+        panel.hidden = false;
+        try {
+            const res = await apiGet('job-log', { id, limit: '500' });
+            const d = res.data || {};
+            setText('[data-job-log-title]', `Job ${d.id || id} — ${d.action || ''}`);
+            setText('[data-job-log-meta]', `Status: ${d.status || 'UNKNOWN'} · Exit: ${d.exit_code ?? '—'} · Target: ${d.target || '—'}`);
+            setText('[data-job-log-output]', (d.lines || []).join('\n') || 'Waiting for job output…');
+            if (d.status !== 'QUEUED' && d.status !== 'RUNNING') {
+                stopJobPoll();
+                loadJobs();
+                loadSnapshot(true);
+            }
+        } catch (error) { setText('[data-job-log-output]', error.message); stopJobPoll(); }
+    };
+
+    const watchJob = (id) => {
+        stopJobPoll();
+        loadJobLog(id);
+        activeJobPoll = window.setInterval(() => loadJobLog(id), 3000);
+    };
+
+    const loadJobs = async () => {
+        const root = qs('[data-jobs-list]');
+        if (!root) return;
+        try {
+            const res = await apiGet('jobs');
+            const jobs = Array.isArray(res.data) ? res.data : [];
+            root.replaceChildren();
+            if (!jobs.length) { root.innerHTML = '<tr><td colspan="7" class="empty-state">No background jobs yet.</td></tr>'; return; }
+            jobs.forEach((job) => {
+                const row = document.createElement('tr');
+                [job.id, job.action, job.target || '—'].forEach((v) => { const td = document.createElement('td'); td.textContent = escapeText(v); row.appendChild(td); });
+                const statusTd = document.createElement('td');
+                const badge = document.createElement('span'); badge.className = statusBadgeClass(job.status); badge.textContent = job.status;
+                statusTd.appendChild(badge); row.appendChild(statusTd);
+                [job.exit_code, job.started_at || job.created_at || '—'].forEach((v) => { const td = document.createElement('td'); td.textContent = escapeText(v); row.appendChild(td); });
+                const actTd = document.createElement('td');
+                const viewBtn = document.createElement('button');
+                viewBtn.type = 'button'; viewBtn.className = 'button button-secondary button-small'; viewBtn.textContent = 'View Log'; viewBtn.dataset.jobView = job.id;
+                actTd.appendChild(viewBtn); row.appendChild(actTd); root.appendChild(row);
+            });
+        } catch (error) { showToast(error.message, true); }
+    };
+
+    qs('[data-jobs-refresh]')?.addEventListener('click', loadJobs);
+    qs('[data-job-log-close]')?.addEventListener('click', () => { stopJobPoll(); activeJobId = ''; if (qs('[data-job-log-panel]')) qs('[data-job-log-panel]').hidden = true; });
+    qs('[data-jobs-list]')?.addEventListener('click', (event) => {
+        const btn = event.target.closest('button[data-job-view]');
+        if (btn) watchJob(btn.dataset.jobView);
+    });
+
+    // --- Cron ---
     let cronJobs = [];
     const cronForm = qs('[data-cron-form]');
     const cronSchedule = qs('[data-cron-schedule]');
@@ -251,7 +779,6 @@
     const cronEditId = qs('[data-cron-edit-id]');
     const cronFormTitle = qs('[data-cron-form-title]');
     const cronCancel = qs('[data-cron-cancel]');
-
     const cronScheduleValue = () => cronSchedule?.value === 'custom' ? (cronCustomSchedule?.value || '').trim() : (cronSchedule?.value || '');
     const syncCronSchedule = () => { if (cronCustomSchedule) cronCustomSchedule.hidden = cronSchedule?.value !== 'custom'; };
     cronSchedule?.addEventListener('change', syncCronSchedule);
@@ -274,7 +801,7 @@
     };
 
     const beginCronEdit = (job) => {
-        if (job.type !== 'website' || !job.editable_script) { showToast('This Cron command must be edited from serverctl because it contains custom arguments or paths.', true); return; }
+        if (job.type !== 'website' || !job.editable_script) { showToast('This Cron command must be edited from serverctl CLI.', true); return; }
         if (cronEditId) cronEditId.value = String(job.id);
         if (cronFormTitle) cronFormTitle.textContent = `Edit Website Cron Job #${job.id}`;
         if (cronCancel) cronCancel.hidden = false;
@@ -313,11 +840,16 @@
             [job.id, job.user, job.schedule, job.status, job.last_run || '—'].forEach((value) => { const cell = document.createElement('td'); cell.textContent = escapeText(value); row.appendChild(cell); });
             const actions = document.createElement('td'); actions.className = 'cron-actions';
             const addAction = (label, action, danger = false) => { const button = document.createElement('button'); button.type = 'button'; button.className = `button ${danger ? 'button-danger' : 'button-secondary'} button-small`; button.textContent = label; button.dataset.cronAction = action; button.dataset.cronId = String(job.id); actions.appendChild(button); };
-            addAction('View', 'view');
-            if (job.type === 'website' && job.editable_script) addAction('Edit', 'edit');
-            addAction(job.enabled === 'yes' ? 'Disable' : 'Enable', job.enabled === 'yes' ? 'disable' : 'enable');
-            addAction('Run Now', 'run');
-            addAction('Delete', 'delete', true);
+            if (job.type === 'website') {
+                addAction('View', 'view');
+                if (job.editable_script) addAction('Edit', 'edit');
+                addAction(job.enabled === 'yes' ? 'Disable' : 'Enable', job.enabled === 'yes' ? 'disable' : 'enable');
+                addAction('Run Now', 'run');
+                addAction('Delete', 'delete', true);
+            } else {
+                const badge = document.createElement('span'); badge.className = 'badge badge-info'; badge.textContent = 'System (CLI only)';
+                actions.appendChild(badge);
+            }
             row.appendChild(actions); root.appendChild(row);
         });
     };
@@ -326,7 +858,6 @@
         try { const [jobs, status] = await Promise.all([apiGet('cron'), apiGet('cron-status')]); renderCron(jobs.data || {}, status.data || {}); }
         catch (error) { showToast(error.message, true); }
     };
-
     qs('[data-cron-detail-close]')?.addEventListener('click', () => { const panel = qs('[data-cron-details]'); if (panel) panel.hidden = true; });
     qs('[data-cron-refresh]')?.addEventListener('click', loadCron);
     cronCancel?.addEventListener('click', resetCronForm);
@@ -340,7 +871,8 @@
         if (action === 'edit') { beginCronEdit(job); return; }
         const apiAction = `cron-${action}`;
         const message = action === 'delete' ? 'This Cron job will be permanently removed. Continue?' : action === 'run' ? 'Run this trusted Cron job now?' : `${action[0].toUpperCase()}${action.slice(1)} this Cron job?`;
-        if (!(await showConfirmModal(message))) return;
+        const confirmRes = await showConfirmModal(message);
+        if (!confirmRes.ok) return;
         button.disabled = true;
         try { await apiPost(apiAction, button.dataset.cronId, true); showToast('Cron action completed.'); await loadCron(); }
         catch (error) { showToast(error.message, true); }
@@ -352,72 +884,167 @@
         const extra = { website: qs('[data-cron-website]')?.value.trim() || '', schedule: cronScheduleValue(), script: qs('[data-cron-script]')?.value.trim() || '', description: qs('[data-cron-description]')?.value.trim() || '', enabled: qs('[data-cron-enabled]')?.checked ? 'yes' : 'no' };
         if (!extra.schedule || !extra.website || !extra.script) { showToast('Website, schedule and script are required.', true); return; }
         const action = id ? 'cron-edit-website' : 'cron-add-website';
-        if (!(await showConfirmModal(id ? 'Save changes to this Cron job?' : 'Create this Website Cron job?'))) return;
+        const confirmRes = await showConfirmModal(id ? 'Save changes to this Cron job?' : 'Create this Website Cron job?');
+        if (!confirmRes.ok) return;
         try { await apiPost(action, id, true, extra); showToast('Cron job saved.'); resetCronForm(); await loadCron(); }
         catch (error) { showToast(error.message, true); }
     });
     syncCronSchedule();
 
+    // --- Settings & 2FA ---
+    qs('[data-totp-generate]')?.addEventListener('click', async () => {
+        try {
+            const res = await apiPost('totp-setup', '', false);
+            const d = res.data || {};
+            if (qs('[data-totp-secret-display]')) qs('[data-totp-secret-display]').value = d.secret || '';
+            if (qs('[data-totp-uri-display]')) qs('[data-totp-uri-display]').value = d.uri || '';
+            if (qs('[data-totp-setup-box]')) qs('[data-totp-setup-box]').hidden = false;
+            showToast('2FA secret generated. Add it to your authenticator app and verify below.');
+        } catch (error) { showToast(error.message, true); }
+    });
+
+    qs('[data-totp-enable-form]')?.addEventListener('submit', async (event) => {
+        event.preventDefault();
+        const totpCode = qs('[data-totp-verify-code]')?.value.trim() || '';
+        const currentPassword = qs('[data-totp-enable-password]')?.value || '';
+        if (!totpCode || !currentPassword) return;
+        try {
+            await apiPost('totp-enable', '', true, { totp_code: totpCode, current_password: currentPassword });
+            showToast('Two-Factor Authentication enabled.');
+            event.target.reset();
+            if (qs('[data-totp-setup-box]')) qs('[data-totp-setup-box]').hidden = true;
+            await loadSnapshot();
+        } catch (error) { showToast(error.message, true); }
+    });
+
+    qs('[data-totp-disable]')?.addEventListener('click', async () => {
+        const confirmRes = await showConfirmModal('Disable Two-Factor Authentication for Dashboard logins?', true);
+        if (!confirmRes.ok) return;
+        try { await apiPost('totp-disable', '', true, { current_password: confirmRes.password }); showToast('Two-Factor Authentication disabled.'); await loadSnapshot(); }
+        catch (error) { showToast(error.message, true); }
+    });
+
+    qs('[data-password-change-form]')?.addEventListener('submit', async (event) => {
+        event.preventDefault();
+        const current_password = qs('[data-pw-current]')?.value || '';
+        const new_password = qs('[data-pw-new]')?.value || '';
+        const confirm_password = qs('[data-pw-confirm]')?.value || '';
+        if (new_password !== confirm_password) { showToast('New password and confirmation do not match.', true); return; }
+        const confirmRes = await showConfirmModal('Update the Dashboard administrator password?');
+        if (!confirmRes.ok) return;
+        try {
+            await apiPost('password-change', '', true, { current_password, new_password, confirm_password });
+            showToast('Dashboard password updated.');
+            event.target.reset();
+        } catch (error) { showToast(error.message, true); }
+    });
+
+    qs('[data-session-timeout-form]')?.addEventListener('submit', async (event) => {
+        event.preventDefault();
+        const mins = Number(qs('[data-settings-timeout]')?.value || 30);
+        const seconds = Math.round(mins * 60);
+        if (!Number.isFinite(seconds) || seconds < 300 || seconds > 7200) { showToast('Session timeout must be between 5 and 120 minutes.', true); return; }
+        const confirmRes = await showConfirmModal(`Set session idle timeout to ${mins} minutes?`);
+        if (!confirmRes.ok) return;
+        try { await apiPost('dashboard-config-set', '', true, { key: 'session-timeout', value: String(seconds) }); showToast('Session timeout saved.'); await loadSnapshot(); }
+        catch (error) { showToast(error.message, true); }
+    });
+
+    qs('[data-retention-form]')?.addEventListener('submit', async (event) => {
+        event.preventDefault();
+        const value = qs('[data-settings-retention]')?.value || '30';
+        const confirmRes = await showConfirmModal(`Set automatic backup retention to ${value} days?`);
+        if (!confirmRes.ok) return;
+        try { await apiPost('serverctl-config-set', '', true, { key: 'backup-retention', value }); showToast('Backup retention saved.'); await loadSnapshot(); }
+        catch (error) { showToast(error.message, true); }
+    });
+
+    qs('[data-enable-readonly]')?.addEventListener('click', async () => {
+        const confirmRes = await showConfirmModal('Enable Read-Only mode? All web changes will be blocked until disabled over SSH (sudo serverctl dashboard read-only off).', true);
+        if (!confirmRes.ok) return;
+        try { await apiPost('dashboard-config-set', '', true, { key: 'read-only', value: '1', current_password: confirmRes.password }); showToast('Read-Only mode enabled. Reloading…'); window.setTimeout(() => window.location.reload(), 1000); }
+        catch (error) { showToast(error.message, true); }
+    });
+
+    // --- Logs & Bot Protection ---
     const loadLogs = async () => {
         try { const type = qs('[data-log-type]')?.value || 'nginx-error'; const result = await apiGet('logs', { type, limit: '100', search: '' }); setText('[data-logs]', (result.data || []).join('\n') || 'No log entries.'); }
         catch (error) { showToast(error.message, true); }
     };
 
-    const sectionTitles = {
-        dashboard: 'Dashboard Overview',
-        websites: 'Websites',
-        nginx: 'Nginx',
-        'php-fpm': 'PHP-FPM',
-        mariadb: 'MariaDB',
-        ssl: 'SSL Certificates',
-        firewall: 'Firewall',
-        'bot-protection': 'Bot Protection',
-        logs: 'Logs',
-        cron: 'Cron Jobs',
-        backup: 'Backup',
-        updates: 'System Update',
-        settings: 'Settings',
-    };
-
-    qsa('[data-section]').forEach((link) => link.addEventListener('click', (event) => {
-        event.preventDefault(); const section = link.dataset.section; qsa('[data-section]').forEach((item) => item.classList.toggle('is-active', item === link)); qsa('[data-panel]').forEach((panel) => panel.classList.toggle('is-visible', panel.dataset.panel === section)); qs('#page-title').textContent = sectionTitles[section] || section.replace(/-/g, ' ').replace(/\b\w/g, (letter) => letter.toUpperCase()); qs('#sidebar')?.classList.remove('open'); if (section === 'websites') loadWebsites(); if (section === 'backup') loadBackups(); if (section === 'cron') loadCron();
-    }));
     const botProvider = qs('[data-bot-provider]');
     const botSiteKey = qs('[data-bot-site-key]');
     const botSecret = qs('[data-bot-secret]');
     const botSave = qs('[data-bot-save]');
-    const syncBotFields = () => {
-        const disabled = botProvider?.value === 'none';
-        [botSiteKey, botSecret].forEach((element) => { if (element) element.disabled = disabled; });
-    };
-    [botProvider, botSiteKey, botSecret].forEach((element) => element?.addEventListener('input', () => { botSettingsDirty = true; syncBotFields(); }));
+    const syncBotFields = () => { const disabled = botProvider?.value === 'none'; [botSiteKey, botSecret].forEach((el) => { if (el) el.disabled = disabled; }); };
+    [botProvider, botSiteKey, botSecret].forEach((el) => el?.addEventListener('input', () => { botSettingsDirty = true; syncBotFields(); }));
     botProvider?.addEventListener('change', () => { botSettingsDirty = true; syncBotFields(); });
     botSave?.addEventListener('click', async () => {
         const provider = botProvider?.value || 'none';
         const siteKey = provider === 'none' ? '' : (botSiteKey?.value || '').trim();
         const secret = provider === 'none' ? '' : (botSecret?.value || '');
-        if (provider !== 'none' && (!siteKey || !secret)) {
-            showToast('Enter both the site key and secret key.', true);
-            return;
-        }
-        if (!(await showConfirmModal(botSave.dataset.confirm || 'Save Bot Protection settings?'))) return;
+        if (provider !== 'none' && (!siteKey || !secret)) { showToast('Enter both the site key and secret key.', true); return; }
+        const confirmRes = await showConfirmModal(botSave.dataset.confirm || 'Save Bot Protection settings?');
+        if (!confirmRes.ok) return;
         botSave.disabled = true;
-        try {
-            await apiPost('bot-protection-set', '', true, { provider, site_key: siteKey, secret });
-            showToast('Bot Protection settings saved.');
-            botSettingsDirty = false;
-            await loadSnapshot();
-        } catch (error) { showToast(error.message, true); }
+        try { await apiPost('bot-protection-set', '', true, { provider, site_key: siteKey, secret }); showToast('Bot Protection settings saved.'); botSettingsDirty = false; await loadSnapshot(); }
+        catch (error) { showToast(error.message, true); }
         finally { botSave.disabled = false; }
     });
+
+    // --- Navigation & Generic Action Buttons ---
+    const sectionTitles = {
+        dashboard: 'Dashboard Overview', websites: 'Websites', nginx: 'Nginx', 'php-fpm': 'PHP-FPM',
+        mariadb: 'MariaDB', sftp: 'SFTP Users', ssl: 'SSL Certificates', firewall: 'Firewall',
+        'bot-protection': 'Bot Protection', logs: 'Logs', cron: 'Cron Jobs', backup: 'Backup',
+        updates: 'System Update', jobs: 'Background Jobs', settings: 'Settings',
+    };
+
+    const navigateTo = (section) => {
+        qsa('[data-section]').forEach((item) => item.classList.toggle('is-active', item.dataset.section === section));
+        qsa('[data-panel]').forEach((panel) => panel.classList.toggle('is-visible', panel.dataset.panel === section));
+        setText('#page-title', sectionTitles[section] || section);
+        qs('#sidebar')?.classList.remove('open');
+        if (section === 'websites' || section === 'ssl') loadWebsites();
+        if (section === 'nginx') loadNginxGlobal();
+        if (section === 'mariadb') loadDatabases();
+        if (section === 'sftp') loadSftp();
+        if (section === 'firewall') loadFirewall();
+        if (section === 'backup') loadBackups();
+        if (section === 'cron') loadCron();
+        if (section === 'jobs') loadJobs();
+    };
+
+    const openJobsSectionAndWatch = (jobId) => {
+        navigateTo('jobs');
+        watchJob(jobId);
+    };
+
+    qsa('[data-section]').forEach((link) => link.addEventListener('click', (event) => {
+        event.preventDefault();
+        navigateTo(link.dataset.section);
+    }));
+
     qsa('[data-action]').forEach((button) => button.addEventListener('click', async () => {
         const message = button.dataset.confirm || 'Continue with this administrative action?';
-        if (!(await showConfirmModal(message))) return;
+        const needsReauth = button.dataset.reauth === '1';
+        const confirmRes = await showConfirmModal(message, needsReauth);
+        if (!confirmRes.ok) return;
         button.disabled = true;
-        try { await apiPost(button.dataset.action, '', true); showToast('Action completed.'); await loadSnapshot(); if (button.dataset.action === 'backup-all') await loadBackups(); }
-        catch (error) { showToast(error.message, true); }
+        try {
+            const extra = needsReauth ? { current_password: confirmRes.password } : {};
+            const res = await apiPost(button.dataset.action, '', true, extra);
+            showToast(res.message || 'Action completed.');
+            if (res.job_id) {
+                openJobsSectionAndWatch(res.job_id);
+            } else {
+                await loadSnapshot();
+                if (button.dataset.action === 'firewall-reload') await loadFirewall();
+            }
+        } catch (error) { showToast(error.message, true); }
         finally { button.disabled = false; }
     }));
+
     qs('[data-refresh]')?.addEventListener('click', () => loadSnapshot(false));
     qs('[data-load-logs]')?.addEventListener('click', loadLogs);
     qs('[data-sidebar-toggle]')?.addEventListener('click', () => qs('#sidebar')?.classList.toggle('open'));

@@ -3,6 +3,12 @@ declare(strict_types=1);
 
 require_once __DIR__ . '/csrf.php';
 
+function dashboard_valid_domain(string $value): bool
+{
+    $site = strtolower($value);
+    return strlen($site) <= 253 && preg_match('/^([a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$/', $site) === 1;
+}
+
 function dashboard_valid_site_name(string $value): bool
 {
     $site = strtolower($value);
@@ -12,13 +18,46 @@ function dashboard_valid_site_name(string $value): bool
     if (!str_contains($site, ':') && filter_var($site, FILTER_VALIDATE_IP, FILTER_FLAG_IPV4) !== false) {
         return true;
     }
-    return strlen($site) <= 253 && preg_match('/^([a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$/', $site) === 1;
+    return dashboard_valid_domain($site);
+}
+
+function dashboard_valid_web_folder(string $folder): bool
+{
+    if ($folder === '' || $folder === '.') {
+        return true;
+    }
+    if (str_starts_with($folder, '/') || str_ends_with($folder, '/') || str_contains($folder, '..')) {
+        return false;
+    }
+    return preg_match('/^[A-Za-z0-9][A-Za-z0-9._-]*(?:\/[A-Za-z0-9][A-Za-z0-9._-]*)*$/', $folder) === 1;
+}
+
+function dashboard_valid_cidr(string $cidr): bool
+{
+    if ($cidr === 'any') {
+        return true;
+    }
+    if (!str_contains($cidr, '/')) {
+        return filter_var($cidr, FILTER_VALIDATE_IP) !== false;
+    }
+    [$ip, $prefix] = explode('/', $cidr, 2);
+    if (!preg_match('/^[0-9]{1,3}$/', $prefix)) {
+        return false;
+    }
+    $prefix_int = (int) $prefix;
+    if (filter_var($ip, FILTER_VALIDATE_IP, FILTER_FLAG_IPV4) !== false) {
+        return $prefix_int >= 0 && $prefix_int <= 32;
+    }
+    if (filter_var($ip, FILTER_VALIDATE_IP, FILTER_FLAG_IPV6) !== false) {
+        return $prefix_int >= 0 && $prefix_int <= 128;
+    }
+    return false;
 }
 
 function dashboard_command(string $operation, array $arguments = [], bool $assume_yes = false, ?string $stdin_input = null): array
 {
-    $read_operations = ['snapshot', 'websites', 'backups', 'cron', 'cron-status'];
-    if (!in_array($operation, $read_operations, true) && $operation !== 'logs' && $operation !== 'cron-logs' && $operation !== 'action') {
+    $read_operations = ['snapshot', 'websites', 'databases', 'sftp', 'firewall', 'nginx-global', 'backups', 'cron', 'cron-status', 'jobs'];
+    if (!in_array($operation, $read_operations, true) && !in_array($operation, ['logs', 'cron-logs', 'job-log', 'action'], true)) {
         throw new RuntimeException('Dashboard operation is not allowed.');
     }
     if ($operation === 'logs') {
@@ -37,41 +76,196 @@ function dashboard_command(string $operation, array $arguments = [], bool $assum
             throw new RuntimeException('Invalid Cron log request.');
         }
     }
+    if ($operation === 'job-log') {
+        if (count($arguments) !== 2 || !preg_match('/^[0-9]{8}-[0-9]{6}-[0-9]{4,9}$/', (string) $arguments[0]) || !in_array((string) $arguments[1], ['50', '100', '500'], true)) {
+            throw new RuntimeException('Invalid job log request.');
+        }
+    }
     if ($operation === 'action') {
         $action = $arguments[0] ?? '';
         $allowed = [
-            'nginx-reload' => 0,
-            'nginx-restart' => 0,
-            'firewall-reload' => 0,
-            'backup-all' => 0,
-            'backup-delete' => 1,
-            'update-check' => 0,
-            'backup-restore' => 1,
-            'website-remove' => 1,
-            'database-remove' => 1,
-            'bot-protection-set' => 3,
-            'cron-add-website' => 5,
-            'cron-edit-website' => 6,
-            'cron-enable' => 1,
-            'cron-disable' => 1,
-            'cron-run' => 1,
-            'cron-delete' => 1,
+            'nginx-reload' => [0, 0],
+            'nginx-restart' => [0, 0],
+            'nginx-global-set' => [2, 2],
+            'firewall-reload' => [0, 0],
+            'firewall-add' => [3, 3],
+            'firewall-remove' => [1, 1],
+            'backup-all' => [0, 0],
+            'backup-delete' => [1, 1],
+            'backup-restore' => [1, 1],
+            'website-add' => [3, 3],
+            'website-root' => [2, 2],
+            'website-remove' => [1, 1],
+            'website-php-set' => [2, 2],
+            'website-csp-set' => [2, 2],
+            'website-nginx-set' => [3, 3],
+            'website-access-set' => [2, 3],
+            'ssl-enable' => [1, 2],
+            'database-create' => [1, 1],
+            'database-remove' => [1, 1],
+            'sftp-enable' => [1, 1],
+            'sftp-disable' => [1, 1],
+            'sftp-password' => [1, 1],
+            'update-check' => [0, 0],
+            'update-security' => [0, 0],
+            'update-all' => [0, 0],
+            'update-serverctl' => [0, 0],
+            'password-set' => [1, 1],
+            'totp-set' => [2, 2],
+            'dashboard-config-set' => [2, 2],
+            'serverctl-config-set' => [2, 2],
+            'bot-protection-set' => [3, 3],
+            'cron-add-website' => [5, 5],
+            'cron-edit-website' => [6, 6],
+            'cron-enable' => [1, 1],
+            'cron-disable' => [1, 1],
+            'cron-run' => [1, 1],
+            'cron-delete' => [1, 1],
         ];
-        if (!array_key_exists($action, $allowed) || count($arguments) - 1 !== $allowed[$action]) {
+        $arg_count = count($arguments) - 1;
+        if (!array_key_exists($action, $allowed) || $arg_count < $allowed[$action][0] || $arg_count > $allowed[$action][1]) {
             throw new RuntimeException('Invalid dashboard action.');
         }
-        if ($action === 'website-remove' && !dashboard_valid_site_name((string) $arguments[1])) {
-            throw new RuntimeException('Invalid domain.');
+        if (in_array($action, ['website-add', 'website-root', 'website-remove', 'website-php-set', 'website-csp-set', 'website-nginx-set', 'website-access-set', 'sftp-enable', 'sftp-disable', 'sftp-password'], true)) {
+            if (!dashboard_valid_site_name((string) $arguments[1])) {
+                throw new RuntimeException('Invalid domain or IP address.');
+            }
         }
-        if ($action === 'database-remove' && !preg_match('/^[A-Za-z][A-Za-z0-9_]{0,47}$/', $arguments[1])) {
+        if ($action === 'website-add') {
+            if (!preg_match('/^[0-9]+\.[0-9]+$/', (string) $arguments[2])) {
+                throw new RuntimeException('Invalid PHP version.');
+            }
+            if (!dashboard_valid_web_folder((string) $arguments[3])) {
+                throw new RuntimeException('Invalid web folder.');
+            }
+        }
+        if ($action === 'website-root' && !dashboard_valid_web_folder((string) $arguments[2])) {
+            throw new RuntimeException('Invalid web folder.');
+        }
+        if ($action === 'website-php-set' && !preg_match('/^[0-9]+\.[0-9]+$/', (string) $arguments[2])) {
+            throw new RuntimeException('Invalid PHP version.');
+        }
+        if ($action === 'website-csp-set') {
+            $policy = (string) ($stdin_input ?? '');
+            if ((string) $arguments[2] !== '--stdin' || $policy === '' || strlen($policy) > 1024 || preg_match('/[\r\n"\\\\]/', $policy)) {
+                throw new RuntimeException('Invalid Content-Security-Policy.');
+            }
+        }
+        if ($action === 'website-nginx-set') {
+            $k = (string) $arguments[2];
+            $v = (string) $arguments[3];
+            $valid = match ($k) {
+                'upload-limit' => preg_match('/^[1-9][0-9]{0,3}[kKmMgG]$/', $v) === 1,
+                'rate-limit' => preg_match('/^([1-9]|[1-9][0-9]|100)$/', $v) === 1,
+                'static-cache' => in_array($v, ['on', 'off'], true),
+                default => false,
+            };
+            if (!$valid) {
+                throw new RuntimeException('Invalid website Nginx setting.');
+            }
+        }
+        if ($action === 'website-access-set') {
+            $mode = (string) $arguments[2];
+            if (!in_array($mode, ['allow', 'deny', 'clear'], true)) {
+                throw new RuntimeException('Invalid website access mode.');
+            }
+            if ($mode === 'clear' && count($arguments) !== 3) {
+                throw new RuntimeException('Access clear accepts no CIDR argument.');
+            }
+            if (($mode === 'allow' || $mode === 'deny') && (count($arguments) !== 4 || !dashboard_valid_cidr((string) $arguments[3]) || (string) $arguments[3] === 'any')) {
+                throw new RuntimeException('Invalid IP or CIDR rule.');
+            }
+        }
+        if ($action === 'ssl-enable') {
+            if (!dashboard_valid_domain((string) $arguments[1])) {
+                throw new RuntimeException('SSL requires a public DNS domain.');
+            }
+            $email = (string) ($arguments[2] ?? '');
+            if ($email !== '' && !preg_match('/^[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,63}$/', $email)) {
+                throw new RuntimeException('Invalid email address.');
+            }
+        }
+        if (in_array($action, ['database-create', 'database-remove'], true) && !preg_match('/^[A-Za-z][A-Za-z0-9_]{0,47}$/', (string) $arguments[1])) {
             throw new RuntimeException('Invalid database name.');
         }
-        if ($action === 'backup-delete' && !preg_match('/^serverctl-[A-Za-z0-9_.-]+\.tar\.gz(?:\.gpg)?$/', $arguments[1])) {
+        if ($action === 'nginx-global-set') {
+            $k = (string) $arguments[1];
+            $v = (string) $arguments[2];
+            $valid = match ($k) {
+                'worker_processes' => $v === 'auto' || preg_match('/^([1-9]|[1-5][0-9]|6[0-4])$/', $v) === 1,
+                'worker_connections' => preg_match('/^[0-9]+$/', $v) === 1 && (int) $v >= 128 && (int) $v <= 65535,
+                'keepalive_timeout', 'client_body_timeout', 'client_header_timeout', 'send_timeout' => preg_match('/^([1-9]|[1-9][0-9]|[12][0-9][0-9]|300)$/', $v) === 1,
+                'client_max_body_size' => preg_match('/^[1-9][0-9]{0,3}[kKmMgG]$/', $v) === 1,
+                'gzip' => in_array($v, ['on', 'off'], true),
+                default => false,
+            };
+            if (!$valid) {
+                throw new RuntimeException('Invalid Nginx global setting.');
+            }
+        }
+        if ($action === 'firewall-add') {
+            $port = (string) $arguments[1];
+            $proto = (string) $arguments[2];
+            $src = (string) $arguments[3];
+            if (!preg_match('/^[0-9]{1,5}$/', $port) || (int) $port < 1 || (int) $port > 65535) {
+                throw new RuntimeException('Invalid firewall port.');
+            }
+            if (!in_array($proto, ['tcp', 'udp'], true)) {
+                throw new RuntimeException('Protocol must be tcp or udp.');
+            }
+            if (!dashboard_valid_cidr($src)) {
+                throw new RuntimeException('Invalid firewall source IP/CIDR.');
+            }
+        }
+        if ($action === 'firewall-remove' && !preg_match('/^[1-9][0-9]{0,4}$/', (string) $arguments[1])) {
+            throw new RuntimeException('Invalid firewall rule number.');
+        }
+        if ($action === 'backup-delete' && !preg_match('/^serverctl-[A-Za-z0-9_.-]+\.tar\.gz(?:\.gpg)?$/', (string) $arguments[1])) {
             throw new RuntimeException('Invalid backup name.');
         }
         if ($action === 'backup-restore') {
-            if (!preg_match('/^serverctl-[A-Za-z0-9_.-]+\.tar\.gz$/', $arguments[1])) {
-                throw new RuntimeException('Invalid backup name. Encrypted archives must be restored from the CLI.');
+            if (!preg_match('/^serverctl-(?:website|database)-[A-Za-z0-9_.-]+\.tar\.gz$/', (string) $arguments[1])) {
+                throw new RuntimeException('Only unencrypted website or database archives can be restored from the Dashboard.');
+            }
+        }
+        if ($action === 'password-set') {
+            $hash = (string) ($stdin_input ?? '');
+            if ((string) $arguments[1] !== '--hash-stdin' || !preg_match('/^(\$2[ayb]?\$|\$argon2)[A-Za-z0-9.\/$+=,_-]+$/', $hash)) {
+                throw new RuntimeException('Invalid password hash.');
+            }
+        }
+        if ($action === 'totp-set') {
+            $en = (string) $arguments[1];
+            $sec = (string) ($stdin_input ?? '');
+            if (!in_array($en, ['0', '1'], true) || (string) $arguments[2] !== '--secret-stdin') {
+                throw new RuntimeException('Invalid 2FA request.');
+            }
+            if ($en === '1' && !dashboard_totp_valid_secret($sec)) {
+                throw new RuntimeException('Invalid 2FA secret.');
+            }
+        }
+        if ($action === 'dashboard-config-set') {
+            $k = (string) $arguments[1];
+            $v = (string) $arguments[2];
+            $valid = match ($k) {
+                'session-timeout' => preg_match('/^[0-9]+$/', $v) === 1 && (int) $v >= 300 && (int) $v <= 7200,
+                'read-only' => in_array($v, ['0', '1'], true),
+                default => false,
+            };
+            if (!$valid) {
+                throw new RuntimeException('Invalid dashboard setting.');
+            }
+        }
+        if ($action === 'serverctl-config-set') {
+            $k = (string) $arguments[1];
+            $v = (string) $arguments[2];
+            $valid = match ($k) {
+                'default-php' => preg_match('/^[0-9]+\.[0-9]+$/', $v) === 1,
+                'backup-retention' => in_array($v, ['7', '14', '30', '90'], true),
+                default => false,
+            };
+            if (!$valid) {
+                throw new RuntimeException('Invalid serverctl setting.');
             }
         }
         if ($action === 'bot-protection-set') {
@@ -147,7 +341,7 @@ function dashboard_command(string $operation, array $arguments = [], bool $assum
     stream_set_blocking($pipes[2], false);
     $stdout = '';
     $stderr = '';
-    $timeout_seconds = ($operation === 'action' && in_array($arguments[0] ?? '', ['backup-all', 'backup-restore', 'update-check', 'cron-run'], true)) ? 320 : 30;
+    $timeout_seconds = ($operation === 'action' && in_array($arguments[0] ?? '', ['update-check', 'cron-run', 'website-add', 'website-remove'], true)) ? 120 : 30;
     $deadline = microtime(true) + $timeout_seconds;
     $timed_out = false;
     $open_pipes = [1 => $pipes[1], 2 => $pipes[2]];
