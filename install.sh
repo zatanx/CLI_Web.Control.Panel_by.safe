@@ -135,6 +135,7 @@ install_serverctl() {
   fi
   find "$SCRIPT_DIR/dashboard/public" -maxdepth 1 -type f -exec install -m 0644 -o root -g root {} /opt/serverctl/dashboard/public/ \;
   find "$SCRIPT_DIR/dashboard/public/api" -type f -exec install -m 0644 -o root -g root {} /opt/serverctl/dashboard/public/api/ \;
+  find "$SCRIPT_DIR/dashboard/public/assets" -maxdepth 1 -type f -exec install -m 0644 -o root -g root {} /opt/serverctl/dashboard/public/assets/ \;
   find "$SCRIPT_DIR/dashboard/public/assets/css" -type f -exec install -m 0644 -o root -g root {} /opt/serverctl/dashboard/public/assets/css/ \;
   find "$SCRIPT_DIR/dashboard/public/assets/js" -type f -exec install -m 0644 -o root -g root {} /opt/serverctl/dashboard/public/assets/js/ \;
   ln -sfn /opt/serverctl/bin/serverctl /usr/local/bin/serverctl

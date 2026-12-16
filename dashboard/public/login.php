@@ -3,7 +3,7 @@ declare(strict_types=1);
 
 require_once dirname(__DIR__) . '/app/csrf.php';
 
-dashboard_security_headers();
+dashboard_security_headers(true);
 dashboard_require_https();
 dashboard_session_start();
 if (dashboard_logged_in()) {
@@ -52,6 +52,7 @@ $pending_2fa = dashboard_has_pending_2fa();
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <title>Web Server Manager — Login</title>
+    <link rel="icon" type="image/svg+xml" href="assets/favicon.svg">
     <link rel="stylesheet" href="assets/css/dashboard.css">
     <?php if (!$pending_2fa && $bot_enabled && $bot_provider === 'recaptcha_v3'): ?><script src="https://www.google.com/recaptcha/api.js?render=<?= h($bot_site_key) ?>" defer></script><?php endif; ?>
     <?php if (!$pending_2fa && $bot_enabled && $bot_provider === 'turnstile'): ?><script src="https://challenges.cloudflare.com/turnstile/v0/api.js" async defer></script><?php endif; ?>

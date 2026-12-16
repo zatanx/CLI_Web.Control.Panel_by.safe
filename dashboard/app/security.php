@@ -6,7 +6,7 @@ function h(mixed $value): string
     return htmlspecialchars((string) $value, ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8');
 }
 
-function dashboard_security_headers(): void
+function dashboard_security_headers(bool $allow_bot_scripts = false): void
 {
     if (headers_sent()) {
         return;
@@ -19,7 +19,7 @@ function dashboard_security_headers(): void
     $connect_sources = "'self'";
     $frame_sources = "'self'";
     $image_sources = "'self' data:";
-    if (function_exists('dashboard_bot_login_enabled') && dashboard_bot_login_enabled()) {
+    if ($allow_bot_scripts && function_exists('dashboard_bot_login_enabled') && dashboard_bot_login_enabled()) {
         $provider = dashboard_bot_provider();
         if ($provider === 'recaptcha_v3') {
             $script_sources .= ' https://www.google.com/recaptcha/ https://www.gstatic.com/recaptcha/';

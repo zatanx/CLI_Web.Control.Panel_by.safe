@@ -730,6 +730,7 @@ server {
     root $DASHBOARD_INSTALL_ROOT/public;
     index index.php;
     autoindex off;
+    location = /favicon.ico { return 204; access_log off; log_not_found off; }
     location /assets/ {
         add_header X-Content-Type-Options "nosniff" always;
         add_header X-Frame-Options "DENY" always;
@@ -763,6 +764,7 @@ server {
     ssl_certificate_key $cert_root/privkey.pem;
     ssl_protocols TLSv1.2 TLSv1.3;
     ssl_session_tickets off;
+    location = /favicon.ico { return 204; access_log off; log_not_found off; }
     location /assets/ {
         add_header Strict-Transport-Security "max-age=31536000" always;
         add_header X-Content-Type-Options "nosniff" always;
@@ -870,6 +872,36 @@ EOF
   fi
 }
 
+dashboard_refresh() {
+  require_root
+  (($# == 0)) || die 'dashboard refresh accepts no arguments.' "$EXIT_INVALID_ARGUMENT"
+  [[ -f "$DASHBOARD_CONFIG_FILE" ]] || { info 'Dashboard is not configured; skipping refresh.'; return 0; }
+  local domain local_mode dashboard_port cert_root had_nginx=0
+  domain=$(record_get "$DASHBOARD_CONFIG_FILE" DASHBOARD_DOMAIN || true)
+  [[ -n "$domain" ]] || die 'Dashboard domain is missing from configuration.' "$EXIT_VALIDATION"
+  local_mode=$(record_get "$DASHBOARD_CONFIG_FILE" DASHBOARD_LOCAL_ONLY || printf no)
+  dashboard_port=$(record_get "$DASHBOARD_CONFIG_FILE" DASHBOARD_PORT || printf 8088)
+  if [[ "$local_mode" == yes ]]; then cert_root=''; else cert_root="$(root_path /etc/letsencrypt/live)/$domain"; fi
+  [[ -e "$DASHBOARD_NGINX_AVAILABLE" ]] && had_nginx=1
+  ROLLBACK_FILES=()
+  backup_config_file "$DASHBOARD_NGINX_AVAILABLE"
+  dashboard_render_nginx "$domain" "/run/php/php${DEFAULT_PHP_VERSION}-fpm.sock" "$cert_root" "$local_mode" "$dashboard_port"
+  if ! validate_nginx; then
+    rollback_configs
+    ((had_nginx)) || rm -f -- "$DASHBOARD_NGINX_AVAILABLE"
+    die 'Nginx rejected the refreshed Dashboard configuration; previous config restored.' "$EXIT_VALIDATION"
+  fi
+  if ! run_cmd systemctl reload nginx; then
+    rollback_configs
+    ((had_nginx)) || rm -f -- "$DASHBOARD_NGINX_AVAILABLE"
+    validate_nginx && run_cmd systemctl reload nginx || true
+    die 'Unable to reload Nginx after refreshing Dashboard configuration; previous config restored.' "$EXIT_SYSTEM"
+  fi
+  commit_configs
+  audit_event 'dashboard refresh' SUCCESS "domain=$domain"
+  ok 'Dashboard Nginx configuration refreshed.'
+}
+
 dashboard_uninstall() {
   require_root
   (($# == 0)) || die 'dashboard uninstall accepts no arguments.' "$EXIT_INVALID_ARGUMENT"
@@ -905,7 +937,8 @@ cmd_dashboard() {
     2fa) dashboard_2fa "$@" ;;
     read-only) dashboard_read_only_cmd "$@" ;;
     install) dashboard_install "$@" ;;
+    refresh) dashboard_refresh "$@" ;;
     uninstall) dashboard_uninstall "$@" ;;
-    *) die 'Usage: serverctl dashboard <status|snapshot|websites|databases|sftp|firewall|nginx-global|backups|cron|cron-status|cron-logs|jobs|job-log|bot-protection|2fa|read-only|logs|action|install|uninstall>' "$EXIT_INVALID_ARGUMENT" ;;
+    *) die 'Usage: serverctl dashboard <status|snapshot|websites|databases|sftp|firewall|nginx-global|backups|cron|cron-status|cron-logs|jobs|job-log|bot-protection|2fa|read-only|logs|action|install|refresh|uninstall>' "$EXIT_INVALID_ARGUMENT" ;;
   esac
 }

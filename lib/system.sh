@@ -366,6 +366,9 @@ serverctl_update_source() {
   if [[ -f "$source_dir/etc/serverctl-cron-run" ]]; then
     run_cmd "$(root_path /opt/serverctl/bin/serverctl)" --yes cron refresh
   fi
+  if [[ -f "$(root_path /etc/serverctl/dashboard.conf)" && ( -L "$(root_path /etc/nginx/sites-enabled/serverctl-dashboard.conf)" || -f "$(root_path /etc/nginx/sites-enabled/serverctl-dashboard.conf)" ) ]]; then
+    run_cmd "$(root_path /opt/serverctl/bin/serverctl)" --yes dashboard refresh
+  fi
   if [[ "$old_revision" == "$new_revision" ]]; then
     ok "serverctl is already up to date (${new_revision:0:12})."
   else

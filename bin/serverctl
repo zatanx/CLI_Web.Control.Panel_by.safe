@@ -78,6 +78,7 @@ Commands:
   dashboard action ACTION [TARGET]
   cron list|add|edit|enable|disable|run|delete|logs|validate|status|refresh|system|website
   dashboard install DOMAIN [--user USER] [--password-hash HASH]
+  dashboard refresh
   dashboard uninstall
   nginx status|test|reload|restart|stop|start
   nginx config <main|available|enabled|snippets|included>
