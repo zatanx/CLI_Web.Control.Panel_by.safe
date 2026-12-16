@@ -163,6 +163,10 @@ body.modal-open { overflow: hidden; }
 .badge-bad { background: var(--red-soft); color: var(--red); }
 .badge-info { background: var(--blue-soft); color: var(--blue); }
 code { font-family: ui-monospace, SFMono-Regular, Consolas, monospace; font-size: 11px; background: #eef2f7; padding: 1px 5px; border-radius: 4px; }
+.editor-toolbar { display: flex; flex-wrap: wrap; align-items: end; gap: 12px; }
+.editor-toolbar label { flex: 1 1 220px; min-width: 180px; }
+.code-editor { display: block; width: 100%; min-height: 360px; padding: 16px; border: 1px solid #243552; border-radius: 8px; background: #111d31; color: #e6eefc; font: 12px/1.6 ui-monospace, SFMono-Regular, Consolas, monospace; tab-size: 4; resize: vertical; outline: none; white-space: pre; overflow: auto; }
+.code-editor:focus { border-color: var(--blue); box-shadow: 0 0 0 3px var(--blue-soft); }
 
 @media (max-width: 900px) {
     .sidebar { position: fixed; left: -270px; top: 0; z-index: 20; transition: left .2s ease; }

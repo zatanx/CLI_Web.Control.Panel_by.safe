@@ -11,9 +11,17 @@ $resource = (string) ($_GET['resource'] ?? 'snapshot');
 
 if ($_SERVER['REQUEST_METHOD'] === 'GET') {
     try {
-        $direct_resources = ['snapshot', 'websites', 'databases', 'sftp', 'firewall', 'nginx-global', 'backups', 'cron', 'cron-status', 'jobs'];
+        $direct_resources = ['snapshot', 'websites', 'databases', 'sftp', 'firewall', 'nginx-global', 'nginx-files', 'backups', 'cron', 'cron-status', 'jobs'];
         if (in_array($resource, $direct_resources, true)) {
             dashboard_json_response(dashboard_json_command($resource));
+        }
+        if ($resource === 'nginx-block') {
+            $type = trim((string) ($_GET['type'] ?? 'website'));
+            $name = trim((string) ($_GET['name'] ?? 'nginx.conf'));
+            if ($type === 'main' && $name === '') {
+                $name = 'nginx.conf';
+            }
+            dashboard_json_response(dashboard_json_command('nginx-block-read', [$type, $name]));
         }
         if ($resource === 'cron-logs') {
             $id = (string) ($_GET['id'] ?? '');
@@ -81,7 +89,7 @@ if ($action === 'totp-setup') {
 }
 
 $requires_confirmation = in_array($action, [
-    'nginx-restart', 'nginx-global-set', 'firewall-reload', 'firewall-add', 'firewall-remove',
+    'nginx-restart', 'nginx-global-set', 'nginx-block-save', 'nginx-restore', 'firewall-reload', 'firewall-add', 'firewall-remove',
     'backup-all', 'backup-delete', 'backup-restore',
     'website-add', 'website-root', 'website-remove', 'website-php-set', 'website-csp-set', 'website-nginx-set', 'website-access-set',
     'ssl-enable', 'database-create', 'database-remove',
@@ -97,6 +105,7 @@ if ($requires_confirmation && (string) ($_POST['confirmed'] ?? '') !== '1') {
 $key_param = trim((string) ($_POST['key'] ?? ''));
 $requires_reauth = in_array($action, [
     'website-remove', 'database-remove', 'backup-delete', 'backup-restore',
+    'nginx-block-save', 'nginx-restore',
     'firewall-remove', 'update-security', 'update-all', 'update-serverctl',
     'password-change', 'totp-enable', 'totp-disable',
 ], true) || ($action === 'dashboard-config-set' && $key_param === 'read-only');
@@ -124,6 +133,9 @@ $email_param = trim((string) ($_POST['email'] ?? ''));
 $port_param = trim((string) ($_POST['port'] ?? ''));
 $protocol_param = trim((string) ($_POST['protocol'] ?? 'tcp'));
 $source_param = trim((string) ($_POST['source'] ?? 'any'));
+$block_type = trim((string) ($_POST['block_type'] ?? ''));
+$block_name = trim((string) ($_POST['block_name'] ?? ''));
+$block_content = str_replace("\r\n", "\n", (string) ($_POST['content'] ?? ''));
 
 $stdin_input = null;
 $cli_action = $action;
@@ -175,6 +187,8 @@ try {
             'website-access-set' => $mode_param === 'clear' ? ['website-access-set', $target, 'clear'] : ['website-access-set', $target, $mode_param, $cidr_param],
             'ssl-enable' => $email_param === '' ? ['ssl-enable', $target] : ['ssl-enable', $target, $email_param],
             'nginx-global-set' => ['nginx-global-set', $key_param, $value_param],
+            'nginx-block-test' => ['nginx-block-test', $block_type, $block_type === 'main' ? 'nginx.conf' : $block_name, '--content-stdin'],
+            'nginx-block-save' => ['nginx-block-save', $block_type, $block_type === 'main' ? 'nginx.conf' : $block_name, '--content-stdin'],
             'firewall-add' => ['firewall-add', $port_param, $protocol_param, $source_param === '' ? 'any' : $source_param],
             'dashboard-config-set' => ['dashboard-config-set', $key_param, $value_param],
             'serverctl-config-set' => ['serverctl-config-set', $key_param, $value_param],
@@ -187,6 +201,9 @@ try {
             $stdin_input = $policy_param;
         } elseif ($action === 'cron-add-website') {
             $audit_target = $website;
+        } elseif ($action === 'nginx-block-test' || $action === 'nginx-block-save') {
+            $stdin_input = $block_content;
+            $audit_target = $block_type . '/' . ($block_type === 'main' ? 'nginx.conf' : $block_name);
         } elseif ($action === 'nginx-global-set' || $action === 'dashboard-config-set' || $action === 'serverctl-config-set') {
             $audit_target = $key_param . '=' . $value_param;
         } elseif ($action === 'firewall-add') {

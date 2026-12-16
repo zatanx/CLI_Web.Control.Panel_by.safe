@@ -54,11 +54,26 @@ function dashboard_valid_cidr(string $cidr): bool
     return false;
 }
 
+function dashboard_valid_nginx_target(string $type, string $name): bool
+{
+    return match ($type) {
+        'main' => $name === '' || $name === 'nginx.conf',
+        'website' => dashboard_valid_site_name($name) && !in_array(strtolower($name), ['serverctl-dashboard', 'serverctl-default'], true),
+        'conf.d', 'snippets' => preg_match('/^[A-Za-z0-9][A-Za-z0-9._-]{0,120}\.conf$/', $name) === 1 && !str_contains($name, '..'),
+        default => false,
+    };
+}
+
 function dashboard_command(string $operation, array $arguments = [], bool $assume_yes = false, ?string $stdin_input = null): array
 {
-    $read_operations = ['snapshot', 'websites', 'databases', 'sftp', 'firewall', 'nginx-global', 'backups', 'cron', 'cron-status', 'jobs'];
-    if (!in_array($operation, $read_operations, true) && !in_array($operation, ['logs', 'cron-logs', 'job-log', 'action'], true)) {
+    $read_operations = ['snapshot', 'websites', 'databases', 'sftp', 'firewall', 'nginx-global', 'nginx-files', 'backups', 'cron', 'cron-status', 'jobs'];
+    if (!in_array($operation, $read_operations, true) && !in_array($operation, ['logs', 'cron-logs', 'job-log', 'nginx-block-read', 'action'], true)) {
         throw new RuntimeException('Dashboard operation is not allowed.');
+    }
+    if ($operation === 'nginx-block-read') {
+        if (count($arguments) !== 2 || !dashboard_valid_nginx_target((string) $arguments[0], (string) $arguments[1])) {
+            throw new RuntimeException('Invalid Nginx block target.');
+        }
     }
     if ($operation === 'logs') {
         if (count($arguments) !== 3 || !in_array($arguments[0], ['nginx-access', 'nginx-error', 'system', 'audit', 'login'], true)) {
@@ -86,6 +101,10 @@ function dashboard_command(string $operation, array $arguments = [], bool $assum
         $allowed = [
             'nginx-reload' => [0, 0],
             'nginx-restart' => [0, 0],
+            'nginx-backup' => [0, 0],
+            'nginx-restore' => [1, 1],
+            'nginx-block-test' => [3, 3],
+            'nginx-block-save' => [3, 3],
             'nginx-global-set' => [2, 2],
             'firewall-reload' => [0, 0],
             'firewall-add' => [3, 3],
@@ -187,6 +206,21 @@ function dashboard_command(string $operation, array $arguments = [], bool $assum
         }
         if (in_array($action, ['database-create', 'database-remove'], true) && !preg_match('/^[A-Za-z][A-Za-z0-9_]{0,47}$/', (string) $arguments[1])) {
             throw new RuntimeException('Invalid database name.');
+        }
+        if ($action === 'nginx-restore' && !preg_match('/^20[0-9]{2}-[01][0-9]-[0-3][0-9]_[0-2][0-9][0-5][0-9][0-5][0-9]_[0-9]+$/', (string) $arguments[1])) {
+            throw new RuntimeException('Invalid Nginx backup name.');
+        }
+        if ($action === 'nginx-block-test' || $action === 'nginx-block-save') {
+            $btype = (string) ($arguments[1] ?? '');
+            $bname = (string) ($arguments[2] ?? '');
+            $bflag = (string) ($arguments[3] ?? '');
+            $bcontent = (string) ($stdin_input ?? '');
+            if ($bflag !== '--content-stdin' || !dashboard_valid_nginx_target($btype, $bname)) {
+                throw new RuntimeException('Invalid Nginx block target.');
+            }
+            if (trim($bcontent) === '' || strlen($bcontent) > 131072 || str_contains($bcontent, "\0")) {
+                throw new RuntimeException('Nginx block content must be non-empty text up to 128 KB.');
+            }
         }
         if ($action === 'nginx-global-set') {
             $k = (string) $arguments[1];
@@ -333,7 +367,16 @@ function dashboard_command(string $operation, array $arguments = [], bool $assum
         throw new RuntimeException('Unable to start server manager.');
     }
     if ($stdin_input !== null && $stdin_input !== '') {
-        fwrite($pipes[0], $stdin_input . "\n");
+        $payload = str_ends_with($stdin_input, "\n") ? $stdin_input : $stdin_input . "\n";
+        $written = 0;
+        $total = strlen($payload);
+        while ($written < $total) {
+            $chunk_written = @fwrite($pipes[0], substr($payload, $written, 8192));
+            if ($chunk_written === false || $chunk_written === 0) {
+                break;
+            }
+            $written += $chunk_written;
+        }
     }
     fclose($pipes[0]);
 

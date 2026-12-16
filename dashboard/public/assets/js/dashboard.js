@@ -38,6 +38,8 @@
     let activeJobPoll = null;
     let activeJobId = '';
     let lastCredentialsText = '';
+    let nginxFilesData = { websites: [], conf_d: [], snippets: [], backups: [] };
+    let nginxLoadedTarget = { type: '', name: '', content: '' };
 
     const showToast = (message, isError = false) => {
         const toast = qs('[data-toast]');
@@ -152,7 +154,9 @@
         }
         if (!response.ok || data.status === 'error') {
             console.error('[Dashboard API] Request failed', { request, status: response.status, response: data });
-            throw new Error(data.message || `Request failed (HTTP ${response.status}).`);
+            const err = new Error(data.message || `Request failed (HTTP ${response.status}).`);
+            err.output = data.output || '';
+            throw err;
         }
         return data;
     };
@@ -359,6 +363,17 @@
     qs('[data-websites-refresh]')?.addEventListener('click', loadWebsites);
     qs('[data-ssl-refresh]')?.addEventListener('click', loadWebsites);
     qs('[data-website-manage-close]')?.addEventListener('click', () => { activeWebsiteDomain = ''; if (qs('[data-website-manage]')) qs('[data-website-manage]').hidden = true; });
+    qs('[data-wm-edit-nginx-block]')?.addEventListener('click', async () => {
+        if (!activeWebsiteDomain) return;
+        const domain = activeWebsiteDomain;
+        navigateTo('nginx');
+        await loadNginxFiles();
+        const typeEl = qs('[data-nginx-block-type]');
+        if (typeEl) typeEl.value = 'website';
+        syncNginxFileOptions(domain);
+        await loadNginxBlock('website', domain);
+        qs('[data-nginx-editor-panel]')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    });
     qs('[data-websites]')?.addEventListener('click', async (event) => {
         const manageBtn = event.target.closest('button[data-website-manage-btn]');
         if (manageBtn) {
@@ -477,7 +492,147 @@
         } catch (error) { showToast(error.message, true); }
     });
 
-    // --- Nginx Global ---
+    // --- Nginx Global, Block Editor & Backups ---
+    const nginxBlockTypeEl = qs('[data-nginx-block-type]');
+    const nginxBlockNameWrap = qs('[data-nginx-block-name-wrap]');
+    const nginxBlockNameEl = qs('[data-nginx-block-name]');
+    const nginxBlockContentEl = qs('[data-nginx-block-content]');
+    const nginxTestOutputEl = qs('[data-nginx-test-output]');
+
+    const syncNginxFileOptions = (preferredName = '') => {
+        if (!nginxBlockTypeEl || !nginxBlockNameEl) return;
+        const type = nginxBlockTypeEl.value;
+        if (nginxBlockNameWrap) nginxBlockNameWrap.hidden = type === 'main';
+        const items = type === 'website' ? (nginxFilesData.websites || [])
+            : type === 'conf.d' ? (nginxFilesData.conf_d || [])
+            : type === 'snippets' ? (nginxFilesData.snippets || [])
+            : ['nginx.conf'];
+        const prev = preferredName || nginxBlockNameEl.value;
+        nginxBlockNameEl.replaceChildren();
+        if (!items.length) {
+            const opt = document.createElement('option'); opt.value = ''; opt.textContent = 'No files available';
+            nginxBlockNameEl.appendChild(opt);
+            return;
+        }
+        items.forEach((name) => {
+            const opt = document.createElement('option'); opt.value = name; opt.textContent = name;
+            nginxBlockNameEl.appendChild(opt);
+        });
+        if (prev && items.includes(prev)) nginxBlockNameEl.value = prev;
+    };
+
+    const loadNginxFiles = async () => {
+        try {
+            const res = await apiGet('nginx-files');
+            nginxFilesData = res.data || { websites: [], conf_d: [], snippets: [], backups: [] };
+            syncNginxFileOptions();
+            const root = qs('[data-nginx-backups]');
+            if (root) {
+                const backups = Array.isArray(nginxFilesData.backups) ? nginxFilesData.backups : [];
+                root.replaceChildren();
+                if (!backups.length) { root.innerHTML = '<tr><td colspan="4" class="empty-state">No Nginx backups found.</td></tr>'; }
+                else backups.forEach((b) => {
+                    const row = document.createElement('tr');
+                    [b.name, b.created, b.size].forEach((v) => { const td = document.createElement('td'); td.textContent = escapeText(v); row.appendChild(td); });
+                    const td = document.createElement('td');
+                    const btn = document.createElement('button');
+                    btn.type = 'button'; btn.className = 'button button-secondary button-small'; btn.textContent = 'Restore'; btn.dataset.nginxRestore = b.name;
+                    td.appendChild(btn); row.appendChild(td); root.appendChild(row);
+                });
+            }
+        } catch (error) { showToast(error.message, true); }
+    };
+
+    const loadNginxBlock = async (type, name) => {
+        const effectiveName = type === 'main' ? 'nginx.conf' : name;
+        if (!effectiveName) { showToast('Select an Nginx file first.', true); return; }
+        try {
+            const res = await apiGet('nginx-block', { type, name: effectiveName });
+            const d = res.data || {};
+            nginxLoadedTarget = { type: d.type || type, name: d.name || effectiveName, content: d.content || '' };
+            if (nginxBlockContentEl) nginxBlockContentEl.value = nginxLoadedTarget.content;
+            setText('[data-nginx-block-path]', `Editing: ${d.path || effectiveName}`);
+            if (nginxTestOutputEl) { nginxTestOutputEl.hidden = true; nginxTestOutputEl.textContent = ''; }
+            showToast(`Loaded ${effectiveName}.`);
+        } catch (error) { showToast(error.message, true); }
+    };
+
+    nginxBlockTypeEl?.addEventListener('change', () => syncNginxFileOptions());
+    qs('[data-nginx-block-load]')?.addEventListener('click', () => {
+        const type = nginxBlockTypeEl?.value || 'website';
+        const name = type === 'main' ? 'nginx.conf' : (nginxBlockNameEl?.value || '');
+        loadNginxBlock(type, name);
+    });
+    nginxBlockContentEl?.addEventListener('keydown', (event) => {
+        if (event.key === 'Tab') {
+            event.preventDefault();
+            const start = nginxBlockContentEl.selectionStart;
+            const end = nginxBlockContentEl.selectionEnd;
+            nginxBlockContentEl.value = nginxBlockContentEl.value.slice(0, start) + '    ' + nginxBlockContentEl.value.slice(end);
+            nginxBlockContentEl.selectionStart = nginxBlockContentEl.selectionEnd = start + 4;
+        }
+    });
+    qs('[data-nginx-block-revert]')?.addEventListener('click', () => {
+        if (!nginxLoadedTarget.type) return;
+        if (nginxBlockContentEl) nginxBlockContentEl.value = nginxLoadedTarget.content;
+        if (nginxTestOutputEl) nginxTestOutputEl.hidden = true;
+        showToast('Reverted unsaved editor changes.');
+    });
+    qs('[data-nginx-block-test]')?.addEventListener('click', async () => {
+        if (!nginxLoadedTarget.type) { showToast('Load an Nginx file first.', true); return; }
+        const content = nginxBlockContentEl?.value || '';
+        const btn = qs('[data-nginx-block-test]');
+        if (btn) btn.disabled = true;
+        try {
+            const res = await apiPost('nginx-block-test', '', false, { block_type: nginxLoadedTarget.type, block_name: nginxLoadedTarget.name, content });
+            if (nginxTestOutputEl) { nginxTestOutputEl.textContent = res.output || 'nginx: syntax is ok'; nginxTestOutputEl.hidden = false; }
+            showToast('Nginx configuration test passed.');
+        } catch (error) {
+            if (nginxTestOutputEl) { nginxTestOutputEl.textContent = error.output || error.message; nginxTestOutputEl.hidden = false; }
+            showToast('Nginx configuration test failed. Review the error below.', true);
+        } finally { if (btn) btn.disabled = false; }
+    });
+    qs('[data-nginx-block-save]')?.addEventListener('click', async () => {
+        if (!nginxLoadedTarget.type) { showToast('Load an Nginx file first.', true); return; }
+        const content = nginxBlockContentEl?.value || '';
+        const confirmRes = await showConfirmModal(`Validate, backup, save, and reload Nginx for ${nginxLoadedTarget.type}/${nginxLoadedTarget.name}?`, true);
+        if (!confirmRes.ok) return;
+        const btn = qs('[data-nginx-block-save]');
+        if (btn) btn.disabled = true;
+        try {
+            const res = await apiPost('nginx-block-save', '', true, {
+                block_type: nginxLoadedTarget.type,
+                block_name: nginxLoadedTarget.name,
+                content,
+                current_password: confirmRes.password,
+            });
+            nginxLoadedTarget.content = content;
+            if (nginxTestOutputEl) { nginxTestOutputEl.textContent = res.output || 'Nginx configuration validated and reloaded.'; nginxTestOutputEl.hidden = false; }
+            showToast('Nginx block saved and reloaded.');
+            await loadNginxGlobal();
+            await loadNginxFiles();
+        } catch (error) {
+            if (nginxTestOutputEl) { nginxTestOutputEl.textContent = error.output || error.message; nginxTestOutputEl.hidden = false; }
+            showToast(error.message, true);
+        } finally { if (btn) btn.disabled = false; }
+    });
+    qs('[data-nginx-backups]')?.addEventListener('click', async (event) => {
+        const btn = event.target.closest('button[data-nginx-restore]');
+        if (!btn) return;
+        const name = btn.dataset.nginxRestore;
+        const confirmRes = await showConfirmModal(`Restore Nginx configuration backup ${name}? Current config will be backed up first.`, true);
+        if (!confirmRes.ok) return;
+        btn.disabled = true;
+        try {
+            await apiPost('nginx-restore', name, true, { current_password: confirmRes.password });
+            showToast('Nginx configuration restored and reloaded.');
+            await loadNginxGlobal();
+            await loadNginxFiles();
+            if (nginxLoadedTarget.type) await loadNginxBlock(nginxLoadedTarget.type, nginxLoadedTarget.name);
+        } catch (error) { showToast(error.message, true); }
+        finally { btn.disabled = false; }
+    });
+
     const loadNginxGlobal = async () => {
         try {
             const res = await apiGet('nginx-global');
@@ -492,7 +647,7 @@
             });
         } catch (error) { showToast(error.message, true); }
     };
-    qs('[data-nginx-refresh]')?.addEventListener('click', loadNginxGlobal);
+    qs('[data-nginx-refresh]')?.addEventListener('click', () => { loadNginxGlobal(); loadNginxFiles(); });
     qsa('[data-nginx-save]').forEach((btn) => btn.addEventListener('click', async () => {
         const key = btn.dataset.nginxSave;
         const value = qs(`[data-nginx-global="${key}"]`)?.value.trim() || '';
@@ -1006,7 +1161,7 @@
         setText('#page-title', sectionTitles[section] || section);
         qs('#sidebar')?.classList.remove('open');
         if (section === 'websites' || section === 'ssl') loadWebsites();
-        if (section === 'nginx') loadNginxGlobal();
+        if (section === 'nginx') { loadNginxGlobal(); loadNginxFiles(); }
         if (section === 'mariadb') loadDatabases();
         if (section === 'sftp') loadSftp();
         if (section === 'firewall') loadFirewall();
@@ -1040,6 +1195,7 @@
             } else {
                 await loadSnapshot();
                 if (button.dataset.action === 'firewall-reload') await loadFirewall();
+                if (button.dataset.action === 'nginx-backup') await loadNginxFiles();
             }
         } catch (error) { showToast(error.message, true); }
         finally { button.disabled = false; }

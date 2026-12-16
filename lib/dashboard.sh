@@ -418,6 +418,190 @@ dashboard_nginx_global() {
     "$(dashboard_json_string "$http2")" "$(dashboard_json_string "$http3")"
 }
 
+dashboard_nginx_target_path() {
+  local type=${1:-} name=${2:-} path=''
+  case "$type" in
+    main)
+      [[ -z "$name" || "$name" == nginx.conf ]] || die 'Invalid main Nginx config target.' "$EXIT_VALIDATION"
+      path=$(root_path /etc/nginx/nginx.conf)
+      ;;
+    website)
+      name=${name,,}
+      validate_site_name "$name" || die 'Invalid website name.' "$EXIT_VALIDATION"
+      website_exists "$name" || die 'Website not found.' "$EXIT_VALIDATION"
+      [[ "$name" != serverctl-dashboard && "$name" != serverctl-default ]] || die 'This Nginx block cannot be edited from the Dashboard.' "$EXIT_PERMISSION"
+      path="$(nginx_available_dir)/$name.conf"
+      ;;
+    conf.d)
+      safe_basename "$name" && [[ "$name" == *.conf ]] || die 'conf.d target must be a .conf filename.' "$EXIT_VALIDATION"
+      path="$(root_path /etc/nginx/conf.d)/$name"
+      ;;
+    snippets)
+      safe_basename "$name" && [[ "$name" == *.conf ]] || die 'Snippet target must be a .conf filename.' "$EXIT_VALIDATION"
+      path="$(root_path /etc/nginx/snippets)/$name"
+      ;;
+    *) die 'Nginx block type must be website, conf.d, snippets, or main.' "$EXIT_INVALID_ARGUMENT" ;;
+  esac
+  [[ -f "$path" && ! -L "$path" ]] || die "Nginx configuration file not found: $path" "$EXIT_VALIDATION"
+  printf '%s' "$path"
+}
+
+dashboard_nginx_files() {
+  require_root
+  local file name first=1 backup_dir directory created size
+  printf '{"status":"success","data":{"websites":['
+  shopt -s nullglob
+  for file in "$STATE_DIR"/websites/*.conf; do
+    name=$(record_get "$file" DOMAIN || true)
+    [[ -n "$name" && -f "$(nginx_available_dir)/$name.conf" ]] || continue
+    ((first)) || printf ','; first=0
+    dashboard_json_string "$name"
+  done
+  printf '],"conf_d":['; first=1
+  for file in "$(root_path /etc/nginx/conf.d)"/*.conf; do
+    [[ -f "$file" && ! -L "$file" ]] || continue
+    ((first)) || printf ','; first=0
+    dashboard_json_string "$(basename -- "$file")"
+  done
+  printf '],"snippets":['; first=1
+  for file in "$(root_path /etc/nginx/snippets)"/*.conf; do
+    [[ -f "$file" && ! -L "$file" ]] || continue
+    ((first)) || printf ','; first=0
+    dashboard_json_string "$(basename -- "$file")"
+  done
+  printf '],"backups":['; first=1
+  backup_dir=$(nginx_backup_dir)
+  if [[ -d "$backup_dir" ]]; then
+    while IFS= read -r directory; do
+      [[ -d "$directory/nginx" ]] || continue
+      name=$(basename -- "$directory")
+      validate_nginx_backup_name "$name" || continue
+      created=$(date -r "$directory" '+%Y-%m-%d %H:%M:%S' 2>/dev/null || printf unknown)
+      size=$(du -sh "$directory" 2>/dev/null | awk '{print $1}' || printf '-')
+      ((first)) || printf ','; first=0
+      printf '{"name":%s,"created":%s,"size":%s}' \
+        "$(dashboard_json_string "$name")" "$(dashboard_json_string "$created")" "$(dashboard_json_string "$size")"
+    done < <(find "$backup_dir" -mindepth 1 -maxdepth 1 -type d -name '20*' -print 2>/dev/null | sort -r)
+  fi
+  shopt -u nullglob
+  printf ']}}\n'
+}
+
+dashboard_nginx_block_read() {
+  require_root
+  local type=${1:-} name=${2:-nginx.conf} path content size
+  path=$(dashboard_nginx_target_path "$type" "$name")
+  size=$(stat -c %s -- "$path" 2>/dev/null || printf 0)
+  ((size <= 131072)) || die 'Nginx configuration file exceeds the 128 KB editor limit.' "$EXIT_VALIDATION"
+  content=$(cat -- "$path")
+  printf '{"status":"success","data":{"type":%s,"name":%s,"path":%s,"content":%s}}\n' \
+    "$(dashboard_json_string "$type")" "$(dashboard_json_string "$name")" \
+    "$(dashboard_json_string "$path")" "$(dashboard_json_string "$content")"
+}
+
+dashboard_nginx_stage_test() {
+  local candidate=$1 destination=$2 stage stage_file link target nginx_root test_out rc=0
+  nginx_root=$(root_path /etc/nginx)
+  stage=$(mktemp -d "$STATE_DIR/.nginx-test.XXXXXX")
+  mkdir -p "$stage/nginx"
+  cp -a -- "$nginx_root/." "$stage/nginx/"
+  while IFS= read -r -d '' link; do
+    target=$(readlink "$link")
+    if [[ "$target" == /etc/nginx/* ]]; then
+      ln -sfn "$stage/nginx/${target#/etc/nginx/}" "$link"
+    fi
+  done < <(find "$stage/nginx" -type l -print0)
+  stage_file="$stage/nginx/${destination#"$nginx_root"/}"
+  mkdir -p -- "$(dirname "$stage_file")"
+  cp -- "$candidate" "$stage_file"
+  find "$stage/nginx" -type f -name '*.conf' -exec sed -i "s#/etc/nginx/#$stage/nginx/#g" {} +
+  if [[ "$SERVERCTL_TEST_MODE" == 1 ]]; then
+    test_out='nginx: configuration file test skipped (test mode)'
+    rc=0
+  else
+    if test_out=$(nginx -t -p "$stage/nginx/" -c "$stage/nginx/nginx.conf" 2>&1); then rc=0; else rc=$?; fi
+  fi
+  rm -rf -- "$stage"
+  printf '%s\n' "$test_out"
+  return "$rc"
+}
+
+dashboard_nginx_block_apply_locked() {
+  local destination=$1 tmpfile=$2 label=$3 test_out
+  if ! test_out=$(dashboard_nginx_stage_test "$tmpfile" "$destination"); then
+    printf '%s\n' "$test_out" >&2
+    return "$EXIT_VALIDATION"
+  fi
+  nginx_backup_config >/dev/null
+  ROLLBACK_FILES=()
+  backup_config_file "$destination"
+  atomic_write "$destination" 0644 root root < "$tmpfile"
+  if ! validate_nginx >/dev/null 2>&1 || ! run_cmd systemctl reload nginx; then
+    rollback_configs
+    validate_nginx >/dev/null 2>&1 && run_cmd systemctl reload nginx || true
+    printf 'Live Nginx validation or reload failed; previous configuration was restored.\n' >&2
+    return "$EXIT_SYSTEM"
+  fi
+  commit_configs
+  nginx_post_service_check >/dev/null 2>&1 || true
+  audit_event "dashboard nginx block edit $label" SUCCESS
+  printf '%s\n' "$test_out"
+}
+
+dashboard_nginx_block_op() {
+  require_root
+  local mode=${1:-} type=${2:-} name=${3:-} tmpfile=${4:-} destination test_out
+  [[ "$mode" == test || "$mode" == save ]] || die 'Invalid Nginx block op mode.' "$EXIT_INVALID_ARGUMENT"
+  [[ "$tmpfile" == "$STATE_DIR/.nginx-block-"* && -f "$tmpfile" && ! -L "$tmpfile" ]] || die 'Invalid temporary Nginx candidate file.' "$EXIT_VALIDATION"
+  if [[ "$SERVERCTL_TEST_MODE" != 1 ]]; then
+    [[ "$(stat -c '%u' -- "$tmpfile" 2>/dev/null || printf '')" == 0 ]] || die 'Temporary candidate file must be root-owned.' "$EXIT_PERMISSION"
+  fi
+  destination=$(dashboard_nginx_target_path "$type" "$name")
+  if [[ "$mode" == test ]]; then
+    if ! test_out=$(dashboard_nginx_stage_test "$tmpfile" "$destination"); then
+      rm -f -- "$tmpfile"
+      printf '%s\n' "$test_out" >&2
+      return "$EXIT_VALIDATION"
+    fi
+    rm -f -- "$tmpfile"
+    printf '%s\n' "$test_out"
+    return 0
+  fi
+  if ! with_lock nginx dashboard_nginx_block_apply_locked "$destination" "$tmpfile" "$type/$name"; then
+    rm -f -- "$tmpfile"
+    return "$EXIT_VALIDATION"
+  fi
+  rm -f -- "$tmpfile"
+}
+
+dashboard_nginx_block_from_stdin() {
+  local mode=$1 type=$2 name=$3 tmpfile size rc=0
+  dashboard_nginx_target_path "$type" "$name" >/dev/null
+  tmpfile=$(mktemp "$STATE_DIR/.nginx-block-XXXXXX")
+  chmod 0600 "$tmpfile"
+  head -c 131073 > "$tmpfile"
+  size=$(stat -c %s -- "$tmpfile" 2>/dev/null || printf 0)
+  if ((size == 0)); then
+    rm -f -- "$tmpfile"
+    die 'Nginx configuration content cannot be empty.' "$EXIT_VALIDATION"
+  fi
+  if ((size > 131072)); then
+    rm -f -- "$tmpfile"
+    die 'Nginx configuration exceeds the 128 KB limit.' "$EXIT_VALIDATION"
+  fi
+  if grep -qP '\x00' "$tmpfile" 2>/dev/null; then
+    rm -f -- "$tmpfile"
+    die 'Nginx configuration cannot contain null bytes.' "$EXIT_VALIDATION"
+  fi
+  if job_run_in_root_namespace dashboard _nginx-block-op "$mode" "$type" "$name" "$tmpfile"; then
+    rc=0
+  else
+    rc=$?
+  fi
+  rm -f -- "$tmpfile"
+  return "$rc"
+}
+
 dashboard_jobs() {
   require_root
   job_list_json
@@ -560,6 +744,20 @@ dashboard_action() {
   case "$action" in
     nginx-reload) (($# == 0)) || die 'nginx-reload accepts no arguments.' "$EXIT_INVALID_ARGUMENT"; cmd_nginx reload ;;
     nginx-restart) (($# == 0)) || die 'nginx-restart accepts no arguments.' "$EXIT_INVALID_ARGUMENT"; cmd_nginx restart ;;
+    nginx-backup) (($# == 0)) || die 'nginx-backup accepts no arguments.' "$EXIT_INVALID_ARGUMENT"; job_run_in_root_namespace nginx backup ;;
+    nginx-restore)
+      (($# == 1)) || die 'nginx-restore requires one Nginx backup name.' "$EXIT_INVALID_ARGUMENT"
+      validate_nginx_backup_name "$1" || die 'Invalid Nginx backup name.' "$EXIT_VALIDATION"
+      job_run_in_root_namespace nginx restore "$1"
+      ;;
+    nginx-block-test)
+      [[ "$#" -eq 3 && "${3:-}" == --content-stdin ]] || die 'nginx-block-test requires TYPE NAME --content-stdin.' "$EXIT_INVALID_ARGUMENT"
+      dashboard_nginx_block_from_stdin test "$1" "$2"
+      ;;
+    nginx-block-save)
+      [[ "$#" -eq 3 && "${3:-}" == --content-stdin ]] || die 'nginx-block-save requires TYPE NAME --content-stdin.' "$EXIT_INVALID_ARGUMENT"
+      dashboard_nginx_block_from_stdin save "$1" "$2"
+      ;;
     nginx-global-set) (($# == 2)) || die 'nginx-global-set requires KEY VALUE.' "$EXIT_INVALID_ARGUMENT"; job_run_in_root_namespace nginx global set "$1" "$2" ;;
     firewall-reload) (($# == 0)) || die 'firewall-reload accepts no arguments.' "$EXIT_INVALID_ARGUMENT"; job_run_in_root_namespace firewall reload ;;
     firewall-add) (($# == 3)) || die 'firewall-add requires PORT PROTOCOL SOURCE.' "$EXIT_INVALID_ARGUMENT"; job_run_in_root_namespace firewall add "$1" "$2" "$3" ;;
@@ -925,6 +1123,9 @@ cmd_dashboard() {
     sftp) (($# == 0)) || die 'dashboard sftp accepts no arguments.' "$EXIT_INVALID_ARGUMENT"; dashboard_sftp ;;
     firewall) (($# == 0)) || die 'dashboard firewall accepts no arguments.' "$EXIT_INVALID_ARGUMENT"; dashboard_firewall ;;
     nginx-global) (($# == 0)) || die 'dashboard nginx-global accepts no arguments.' "$EXIT_INVALID_ARGUMENT"; dashboard_nginx_global ;;
+    nginx-files) (($# == 0)) || die 'dashboard nginx-files accepts no arguments.' "$EXIT_INVALID_ARGUMENT"; dashboard_nginx_files ;;
+    nginx-block-read) (($# >= 1 && $# <= 2)) || die 'dashboard nginx-block-read requires TYPE [NAME].' "$EXIT_INVALID_ARGUMENT"; dashboard_nginx_block_read "$@" ;;
+    _nginx-block-op) (($# == 4)) || die '_nginx-block-op requires MODE TYPE NAME TMPFILE.' "$EXIT_INVALID_ARGUMENT"; dashboard_nginx_block_op "$@" ;;
     backups) (($# == 0)) || die 'dashboard backups accepts no arguments.' "$EXIT_INVALID_ARGUMENT"; dashboard_backups ;;
     cron) (($# == 0)) || die 'dashboard cron accepts no arguments.' "$EXIT_INVALID_ARGUMENT"; dashboard_cron ;;
     cron-status) (($# == 0)) || die 'dashboard cron-status accepts no arguments.' "$EXIT_INVALID_ARGUMENT"; dashboard_cron_status ;;

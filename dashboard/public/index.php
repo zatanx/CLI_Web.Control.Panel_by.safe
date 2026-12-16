@@ -111,7 +111,7 @@ $read_only = dashboard_config('DASHBOARD_READ_ONLY', '0') === '1';
                     </section>
                 </div>
                 <section class="panel section-spacer" data-website-manage hidden>
-                    <div class="panel-heading"><div><h3 data-website-manage-title>Manage Website</h3><p class="muted" data-website-manage-meta>—</p></div><button class="button button-secondary" type="button" data-website-manage-close>Close</button></div>
+                    <div class="panel-heading"><div><h3 data-website-manage-title>Manage Website</h3><p class="muted" data-website-manage-meta>—</p></div><div><button class="button button-secondary" type="button" data-wm-edit-nginx-block>Edit Nginx Block</button><button class="button button-ghost" type="button" data-website-manage-close>Close</button></div></div>
                     <div class="action-grid">
                         <form class="stack-form sub-panel" data-website-root-form>
                             <h4>Document Root &amp; PHP</h4>
@@ -180,7 +180,7 @@ $read_only = dashboard_config('DASHBOARD_READ_ONLY', '0') === '1';
             </section>
 
             <section class="dashboard-section" data-panel="nginx">
-                <div class="section-heading"><div><h2>Nginx</h2><p class="muted">Service controls and validated global settings. Manual free-form editing remains CLI-only.</p></div><button class="button button-ghost" type="button" data-nginx-refresh>Refresh</button></div>
+                <div class="section-heading"><div><h2>Nginx</h2><p class="muted">Service controls, validated global tuning, safe Nginx block editor, and config backups.</p></div><button class="button button-ghost" type="button" data-nginx-refresh>Refresh</button></div>
                 <div class="action-grid">
                     <div class="panel">
                         <h3>Service status</h3>
@@ -208,6 +208,39 @@ $read_only = dashboard_config('DASHBOARD_READ_ONLY', '0') === '1';
                         </div>
                     </div>
                 </div>
+
+                <section class="panel section-spacer" data-nginx-editor-panel>
+                    <div class="panel-heading">
+                        <div><h3>Nginx Block Editor</h3><p class="muted" data-nginx-block-path>Select a Website server block, conf.d file, snippet, or nginx.conf to load.</p></div>
+                    </div>
+                    <div class="editor-toolbar">
+                        <label>Config Type
+                            <select data-nginx-block-type>
+                                <option value="website">Website Server Block</option>
+                                <option value="conf.d">conf.d File</option>
+                                <option value="snippets">Snippet File</option>
+                                <option value="main">Main (nginx.conf)</option>
+                            </select>
+                        </label>
+                        <label data-nginx-block-name-wrap>Target File
+                            <select data-nginx-block-name></select>
+                        </label>
+                        <div><button class="button button-secondary" type="button" data-nginx-block-load>Load File</button></div>
+                    </div>
+                    <p class="muted section-spacer-sm">Every save runs an isolated <code>nginx -t</code> check, creates an automatic backup, and rolls back on failure. Note: using structured Website controls (PHP switch, SSL enable, CSP, document root) regenerates the website's server block.</p>
+                    <textarea class="code-editor section-spacer-sm" data-nginx-block-content rows="20" spellcheck="false" placeholder="Load an Nginx configuration block to edit…"></textarea>
+                    <div class="button-row">
+                        <button class="button button-secondary" type="button" data-nginx-block-test>Test Config (nginx -t)</button>
+                        <button class="button button-primary" type="button" data-nginx-block-save>Save &amp; Reload</button>
+                        <button class="button button-ghost" type="button" data-nginx-block-revert>Revert Unsaved</button>
+                    </div>
+                    <pre class="log-viewer section-spacer-sm" data-nginx-test-output hidden></pre>
+                </section>
+
+                <section class="panel section-spacer">
+                    <div class="panel-heading"><div><h3>Nginx Configuration Backups</h3><p class="muted">Automatic snapshots created before every Nginx change. Restore validates with <code>nginx -t</code> and rolls back on failure.</p></div><button class="button button-secondary" type="button" data-action="nginx-backup" data-confirm="Create an Nginx configuration snapshot now?">Backup Now</button></div>
+                    <div class="table-wrap"><table><thead><tr><th>Backup</th><th>Created</th><th>Size</th><th>Actions</th></tr></thead><tbody data-nginx-backups><tr><td colspan="4" class="empty-state">Loading…</td></tr></tbody></table></div>
+                </section>
             </section>
 
             <section class="dashboard-section" data-panel="php-fpm">

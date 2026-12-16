@@ -35,8 +35,11 @@ explicitly whitelisted administrative actions:
 - **MariaDB & SFTP:** List/create/delete databases and manage per-site SFTP
   accounts; generated passwords are displayed once and never stored.
 - **Nginx & Firewall:** Reload/restart Nginx, tune validated global Nginx settings,
-  and add/remove UFW rules (SSH and Dashboard port rules are protected against
-  deletion from the Dashboard).
+  edit Nginx blocks (`sites-available/<domain>.conf`, `conf.d/*.conf`,
+  `snippets/*.conf`, and `nginx.conf`) with isolated `nginx -t` dry-run testing,
+  automatic backups, auto-rollback, and 1-click config restore (`serverctl-dashboard.conf`
+  is protected against web editing), and add/remove UFW rules (SSH and Dashboard
+  port rules are protected against deletion from the Dashboard).
 - **Backups, Updates & Background Jobs:** Long-running tasks (SSL issuance, full
   backups, website/database restores, Ubuntu security/all updates, and
   `serverctl` updates) execute asynchronously via transient `systemd-run` units
@@ -53,9 +56,9 @@ databases, backups, firewall rules, running restores/updates, changing password
 or 2FA, enabling Read-Only mode) also require re-entering the current Dashboard
 password.
 
-For defense-in-depth, free-form manual `nginx.conf` editing, root System Cron
-jobs, SSH hardening (`--disable-password`), encrypted `.gpg` restores, and full
-`serverctl-all-*` restores remain CLI-only over SSH.
+For defense-in-depth, root System Cron jobs, SSH hardening (`--disable-password`),
+encrypted `.gpg` restores, and full `serverctl-all-*` restores remain CLI-only
+over SSH.
 
 ## CLI Recovery Commands
 
