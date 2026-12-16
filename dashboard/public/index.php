@@ -393,7 +393,8 @@ $read_only = dashboard_config('DASHBOARD_READ_ONLY', '0') === '1';
                         <div data-totp-disabled-box class="section-spacer-sm">
                             <button class="button button-primary" type="button" data-totp-generate>Generate 2FA Secret</button>
                             <div data-totp-setup-box hidden class="sub-panel section-spacer-sm">
-                                <p class="muted">Add this secret key or otpauth URI to your authenticator app, then verify with a 6-digit code:</p>
+                                <p class="muted">Scan this QR code with Google Authenticator (or enter the secret key manually), then verify with a 6-digit code:</p>
+                                <div class="totp-qr-wrap"><img class="totp-qr" data-totp-qr alt="Google Authenticator QR Code" width="220" height="220"></div>
                                 <label>Secret Key (Base32)<div class="inline-field"><input type="text" readonly data-totp-secret-display><button class="button button-ghost" type="button" data-copy-target="[data-totp-secret-display]">Copy</button></div></label>
                                 <label>otpauth URI<div class="inline-field"><input type="text" readonly data-totp-uri-display><button class="button button-ghost" type="button" data-copy-target="[data-totp-uri-display]">Copy</button></div></label>
                                 <form class="stack-form section-spacer-sm" data-totp-enable-form>

@@ -5,6 +5,7 @@ require_once __DIR__ . '/config.php';
 require_once __DIR__ . '/security.php';
 require_once __DIR__ . '/bot.php';
 require_once __DIR__ . '/totp.php';
+require_once __DIR__ . '/qrcode.php';
 
 function dashboard_session_start(): void
 {

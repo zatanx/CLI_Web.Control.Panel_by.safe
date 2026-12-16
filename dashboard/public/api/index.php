@@ -77,11 +77,13 @@ if ($action === 'totp-setup') {
     $user = (string) ($_SESSION['user'] ?? dashboard_config('DASHBOARD_USER', 'admin'));
     $domain = (string) dashboard_config('DASHBOARD_DOMAIN', 'serverctl');
     $issuer = 'serverctl (' . ($domain !== '' ? $domain : 'dashboard') . ')';
+    $uri = dashboard_totp_uri($secret, $user, $issuer);
     dashboard_json_response([
         'status' => 'success',
         'data' => [
             'secret' => $secret,
-            'uri' => dashboard_totp_uri($secret, $user, $issuer),
+            'uri' => $uri,
+            'qr_svg' => dashboard_qr_svg_data_uri($uri),
             'issuer' => $issuer,
             'user' => $user,
         ],

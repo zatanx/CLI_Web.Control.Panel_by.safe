@@ -49,7 +49,8 @@ explicitly whitelisted administrative actions:
   (`/usr/local/libexec/serverctl-job-run`) with live log polling under
   `/var/log/serverctl/jobs/`.
 - **Settings & 2FA (TOTP):** Enable RFC 6238 TOTP Two-Factor Authentication
-  (Google Authenticator, Authy, 1Password, Bitwarden), change Dashboard password,
+  (Google Authenticator, Authy, 1Password, Bitwarden) with locally generated SVG
+  QR codes (no third-party QR API calls), change Dashboard password,
   configure session timeout, backup retention, default PHP version, and Read-Only
   mode.
 

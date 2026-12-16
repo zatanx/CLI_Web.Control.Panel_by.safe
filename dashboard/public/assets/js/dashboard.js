@@ -1122,10 +1122,11 @@
         try {
             const res = await apiPost('totp-setup', '', false);
             const d = res.data || {};
+            if (qs('[data-totp-qr]')) qs('[data-totp-qr]').src = d.qr_svg || '';
             if (qs('[data-totp-secret-display]')) qs('[data-totp-secret-display]').value = d.secret || '';
             if (qs('[data-totp-uri-display]')) qs('[data-totp-uri-display]').value = d.uri || '';
             if (qs('[data-totp-setup-box]')) qs('[data-totp-setup-box]').hidden = false;
-            showToast('2FA secret generated. Add it to your authenticator app and verify below.');
+            showToast('2FA QR code generated. Scan it with Google Authenticator and verify below.');
         } catch (error) { showToast(error.message, true); }
     });
 
