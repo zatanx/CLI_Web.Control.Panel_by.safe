@@ -47,6 +47,8 @@ Commands:
   website csp DOMAIN 'POLICY' [--yes]
   php list
   php set DOMAIN VERSION [--yes]
+  php config show DOMAIN | set DOMAIN KEY VALUE
+  php reload|restart VERSION
   php health DOMAIN
   ssl enable DOMAIN [--email ADDRESS] [--yes]
   ssl status [DOMAIN]

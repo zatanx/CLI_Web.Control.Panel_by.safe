@@ -28,6 +28,12 @@ CSP=default-src 'self'; object-src 'none'; frame-ancestors 'self'; base-uri 'sel
 UPLOAD_LIMIT=32m
 RATE_BURST=40
 STATIC_CACHE=off
+PHP_MEMORY_LIMIT=256M
+PHP_UPLOAD_MAX=32M
+PHP_POST_MAX=32M
+PHP_MAX_EXEC=120
+PHP_MAX_INPUT_VARS=3000
+PHP_MAX_CHILDREN=8
 SFTP_ENABLED=$sftp_enabled
 CREATED_AT=$(timestamp)
 EOF

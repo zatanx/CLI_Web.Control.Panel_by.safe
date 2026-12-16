@@ -129,6 +129,16 @@ $read_only = dashboard_config('DASHBOARD_READ_ONLY', '0') === '1';
                             <label>Rate limit burst (1–100)<div class="inline-field"><input type="number" min="1" max="100" data-wm-rate placeholder="40"><button class="button button-secondary" type="button" data-wm-save-nginx="rate-limit">Save</button></div></label>
                             <label>Static asset cache<div class="inline-field"><select data-wm-cache><option value="off">Off</option><option value="on">On (7 days)</option></select><button class="button button-secondary" type="button" data-wm-save-nginx="static-cache">Save</button></div></label>
                         </form>
+                        <form class="stack-form sub-panel" data-website-php-config-form>
+                            <h4>Per-Site PHP Settings</h4>
+                            <p class="muted">Applied to this site's isolated PHP-FPM pool. Hardened flags (<code>display_errors</code>, <code>open_basedir</code>) stay locked.</p>
+                            <label>memory_limit (64M–2048M)<div class="inline-field"><input type="text" data-wm-php-cfg="memory-limit" maxlength="6" placeholder="256M"><button class="button button-secondary" type="button" data-wm-save-php="memory-limit">Save</button></div></label>
+                            <label>upload_max_filesize (2M–512M)<div class="inline-field"><input type="text" data-wm-php-cfg="upload-max" maxlength="5" placeholder="32M"><button class="button button-secondary" type="button" data-wm-save-php="upload-max">Save</button></div></label>
+                            <label>post_max_size (8M–512M)<div class="inline-field"><input type="text" data-wm-php-cfg="post-max" maxlength="5" placeholder="32M"><button class="button button-secondary" type="button" data-wm-save-php="post-max">Save</button></div></label>
+                            <label>max_execution_time (15–600s)<div class="inline-field"><input type="number" min="15" max="600" data-wm-php-cfg="max-execution-time" placeholder="120"><button class="button button-secondary" type="button" data-wm-save-php="max-execution-time">Save</button></div></label>
+                            <label>max_input_vars (1000–20000)<div class="inline-field"><input type="number" min="1000" max="20000" data-wm-php-cfg="max-input-vars" placeholder="3000"><button class="button button-secondary" type="button" data-wm-save-php="max-input-vars">Save</button></div></label>
+                            <label>pm.max_children (2–64)<div class="inline-field"><input type="number" min="2" max="64" data-wm-php-cfg="max-children" placeholder="8"><button class="button button-secondary" type="button" data-wm-save-php="max-children">Save</button></div></label>
+                        </form>
                         <form class="stack-form sub-panel" data-website-access-form>
                             <h4>IP Access Rules</h4>
                             <p class="muted">Current mode: <strong data-wm-access-mode>open</strong></p>
@@ -244,23 +254,27 @@ $read_only = dashboard_config('DASHBOARD_READ_ONLY', '0') === '1';
             </section>
 
             <section class="dashboard-section" data-panel="php-fpm">
-                <div class="section-heading"><div><h2>PHP-FPM</h2><p class="muted">Runtime service status and default PHP version for new websites.</p></div></div>
+                <div class="section-heading"><div><h2>PHP-FPM</h2><p class="muted">Runtime service status, per-version reload/restart controls, and default PHP version for new websites.</p></div></div>
                 <div class="action-grid">
                     <div class="panel">
                         <h3>Runtime Status</h3>
                         <div class="detail-row"><span>Default version</span><strong data-php-version>—</strong></div>
                         <div class="detail-row"><span>Installed versions</span><strong data-php-installed>—</strong></div>
-                        <div class="detail-row"><span>Service</span><strong data-section-service="php_fpm">—</strong></div>
+                        <div class="detail-row"><span>Default service</span><strong data-section-service="php_fpm">—</strong></div>
                     </div>
                     <div class="panel">
                         <h3>Default PHP Version</h3>
-                        <p class="muted">Used when creating new websites. Existing sites keep their assigned version until changed in Websites.</p>
+                        <p class="muted">Used when creating new websites. Existing sites keep their assigned version and per-site PHP settings in Websites.</p>
                         <form class="stack-form" data-default-php-form>
                             <label>Default PHP version<select data-default-php-select></select></label>
                             <div><button class="button button-primary" type="submit">Save Default PHP</button></div>
                         </form>
                     </div>
                 </div>
+                <section class="panel section-spacer">
+                    <div class="panel-heading"><div><h3>Installed PHP-FPM Services</h3><p class="muted">Every reload or restart validates <code>php-fpmX.Y -t</code> first.</p></div></div>
+                    <div class="table-wrap"><table><thead><tr><th>Version</th><th>Default</th><th>Status</th><th>Actions</th></tr></thead><tbody data-php-services><tr><td colspan="4" class="empty-state">Loading…</td></tr></tbody></table></div>
+                </section>
             </section>
 
             <section class="dashboard-section" data-panel="mariadb">

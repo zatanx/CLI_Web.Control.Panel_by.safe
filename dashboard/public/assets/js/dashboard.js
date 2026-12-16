@@ -223,6 +223,7 @@
         setText('[data-php-version]', data.php?.default_version || '—');
         setText('[data-php-installed]', (data.php?.installed_versions || []).join(', ') || '—');
         populatePhpSelects(data.php?.installed_versions, data.php?.default_version);
+        renderPhpServices(data.php?.services || []);
 
         const totpEnabled = settings.totp_enabled === 'yes';
         setText('[data-settings-totp-status]', totpEnabled ? 'Enabled' : 'Disabled');
@@ -302,6 +303,12 @@
         if (qs('[data-wm-upload]')) qs('[data-wm-upload]').value = site.upload_limit || '32m';
         if (qs('[data-wm-rate]')) qs('[data-wm-rate]').value = site.rate_burst || '40';
         if (qs('[data-wm-cache]')) qs('[data-wm-cache]').value = site.static_cache || 'off';
+        if (qs('[data-wm-php-cfg="memory-limit"]')) qs('[data-wm-php-cfg="memory-limit"]').value = site.php_memory_limit || '256M';
+        if (qs('[data-wm-php-cfg="upload-max"]')) qs('[data-wm-php-cfg="upload-max"]').value = site.php_upload_max || '32M';
+        if (qs('[data-wm-php-cfg="post-max"]')) qs('[data-wm-php-cfg="post-max"]').value = site.php_post_max || '32M';
+        if (qs('[data-wm-php-cfg="max-execution-time"]')) qs('[data-wm-php-cfg="max-execution-time"]').value = String(site.php_max_exec ?? 120);
+        if (qs('[data-wm-php-cfg="max-input-vars"]')) qs('[data-wm-php-cfg="max-input-vars"]').value = String(site.php_max_input_vars ?? 3000);
+        if (qs('[data-wm-php-cfg="max-children"]')) qs('[data-wm-php-cfg="max-children"]').value = String(site.php_max_children ?? 8);
         if (qs('[data-wm-csp]')) qs('[data-wm-csp]').value = site.csp || '';
         setText('[data-wm-access-mode]', site.access_mode || 'open');
         panel.scrollIntoView({ behavior: 'smooth', block: 'start' });
@@ -450,6 +457,70 @@
         catch (error) { showToast(error.message, true); }
         finally { btn.disabled = false; }
     }));
+
+    qsa('[data-wm-save-php]').forEach((btn) => btn.addEventListener('click', async () => {
+        if (!activeWebsiteDomain) return;
+        const key = btn.dataset.wmSavePhp;
+        const value = qs(`[data-wm-php-cfg="${key}"]`)?.value.trim() || '';
+        if (!value) return;
+        const confirmRes = await showConfirmModal(`Update PHP ${key} = ${value} for ${activeWebsiteDomain}?`);
+        if (!confirmRes.ok) return;
+        btn.disabled = true;
+        try {
+            const res = await apiPost('website-php-config', activeWebsiteDomain, true, { key, value });
+            showToast(res.output || 'Website PHP setting saved.');
+            await loadWebsites();
+        } catch (error) { showToast(error.message, true); }
+        finally { btn.disabled = false; }
+    }));
+
+    const renderPhpServices = (services) => {
+        const root = qs('[data-php-services]');
+        if (!root) return;
+        root.replaceChildren();
+        if (!Array.isArray(services) || !services.length) {
+            root.innerHTML = '<tr><td colspan="4" class="empty-state">No PHP-FPM services detected.</td></tr>';
+            return;
+        }
+        services.forEach((svc) => {
+            const row = document.createElement('tr');
+            const vTd = document.createElement('td'); vTd.textContent = `PHP ${svc.version}`; row.appendChild(vTd);
+            const dTd = document.createElement('td'); dTd.textContent = svc.default === 'yes' ? 'Default' : '—'; row.appendChild(dTd);
+            const sTd = document.createElement('td');
+            const badge = document.createElement('span');
+            badge.className = svc.state === 'running' ? 'badge badge-ok' : 'badge badge-bad';
+            badge.textContent = String(svc.state || 'stopped').toUpperCase();
+            sTd.appendChild(badge); row.appendChild(sTd);
+            const aTd = document.createElement('td');
+            const reloadBtn = document.createElement('button');
+            reloadBtn.type = 'button'; reloadBtn.className = 'button button-secondary button-small'; reloadBtn.textContent = 'Reload';
+            reloadBtn.dataset.phpSvcAction = 'php-fpm-reload'; reloadBtn.dataset.phpSvcVersion = svc.version;
+            const restartBtn = document.createElement('button');
+            restartBtn.type = 'button'; restartBtn.className = 'button button-danger button-small'; restartBtn.textContent = 'Restart';
+            restartBtn.dataset.phpSvcAction = 'php-fpm-restart'; restartBtn.dataset.phpSvcVersion = svc.version;
+            aTd.append(reloadBtn, restartBtn); row.appendChild(aTd);
+            root.appendChild(row);
+        });
+    };
+
+    qs('[data-php-services]')?.addEventListener('click', async (event) => {
+        const btn = event.target.closest('button[data-php-svc-action]');
+        if (!btn) return;
+        const action = btn.dataset.phpSvcAction;
+        const version = btn.dataset.phpSvcVersion;
+        const label = action === 'php-fpm-restart'
+            ? `Restart php${version}-fpm? Active PHP requests on PHP ${version} will briefly interrupt.`
+            : `Validate and reload php${version}-fpm?`;
+        const confirmRes = await showConfirmModal(label);
+        if (!confirmRes.ok) return;
+        btn.disabled = true;
+        try {
+            await apiPost(action, version, true);
+            showToast(`php${version}-fpm ${action === 'php-fpm-restart' ? 'restarted' : 'reloaded'}.`);
+            await loadSnapshot();
+        } catch (error) { showToast(error.message, true); }
+        finally { btn.disabled = false; }
+    });
 
     const accessActionSel = qs('[data-wm-access-action]');
     const accessCidrWrap = qs('[data-wm-access-cidr-wrap]');

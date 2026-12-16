@@ -27,9 +27,12 @@ and reject mismatched `Host` headers.
 The PHP-FPM Dashboard can call only sudo-approved structured read endpoints and
 explicitly whitelisted administrative actions:
 
-- **Websites:** Create/remove isolated websites, change document root, switch PHP
-  versions, adjust per-site Nginx limits (upload limit, rate burst, static cache),
-  CSP headers, and IP allow/deny rules.
+- **Websites & PHP-FPM:** Create/remove isolated websites, change document root,
+  switch PHP versions, tune per-site PHP pool settings (`memory_limit`,
+  `upload_max_filesize`, `post_max_size`, `max_execution_time`, `max_input_vars`,
+  `pm.max_children`) while keeping security directives locked, reload/restart
+  installed PHP-FPM versions, and adjust per-site Nginx limits (upload limit,
+  rate burst, static cache), CSP headers, and IP allow/deny rules.
 - **SSL Certificates:** Issue Let's Encrypt HTTPS certificates asynchronously and
   monitor expiry.
 - **MariaDB & SFTP:** List/create/delete databases and manage per-site SFTP

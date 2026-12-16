@@ -116,6 +116,9 @@ function dashboard_command(string $operation, array $arguments = [], bool $assum
             'website-root' => [2, 2],
             'website-remove' => [1, 1],
             'website-php-set' => [2, 2],
+            'website-php-config' => [3, 3],
+            'php-fpm-reload' => [1, 1],
+            'php-fpm-restart' => [1, 1],
             'website-csp-set' => [2, 2],
             'website-nginx-set' => [3, 3],
             'website-access-set' => [2, 3],
@@ -145,7 +148,7 @@ function dashboard_command(string $operation, array $arguments = [], bool $assum
         if (!array_key_exists($action, $allowed) || $arg_count < $allowed[$action][0] || $arg_count > $allowed[$action][1]) {
             throw new RuntimeException('Invalid dashboard action.');
         }
-        if (in_array($action, ['website-add', 'website-root', 'website-remove', 'website-php-set', 'website-csp-set', 'website-nginx-set', 'website-access-set', 'sftp-enable', 'sftp-disable', 'sftp-password'], true)) {
+        if (in_array($action, ['website-add', 'website-root', 'website-remove', 'website-php-set', 'website-php-config', 'website-csp-set', 'website-nginx-set', 'website-access-set', 'sftp-enable', 'sftp-disable', 'sftp-password'], true)) {
             if (!dashboard_valid_site_name((string) $arguments[1])) {
                 throw new RuntimeException('Invalid domain or IP address.');
             }
@@ -163,6 +166,25 @@ function dashboard_command(string $operation, array $arguments = [], bool $assum
         }
         if ($action === 'website-php-set' && !preg_match('/^[0-9]+\.[0-9]+$/', (string) $arguments[2])) {
             throw new RuntimeException('Invalid PHP version.');
+        }
+        if (in_array($action, ['php-fpm-reload', 'php-fpm-restart'], true) && !preg_match('/^[0-9]+\.[0-9]+$/', (string) $arguments[1])) {
+            throw new RuntimeException('Invalid PHP version.');
+        }
+        if ($action === 'website-php-config') {
+            $k = (string) $arguments[2];
+            $v = (string) $arguments[3];
+            $valid = match ($k) {
+                'memory-limit' => preg_match('/^([1-9][0-9]{1,3})[mM]$/', $v, $m) === 1 && (int) $m[1] >= 64 && (int) $m[1] <= 2048,
+                'upload-max' => preg_match('/^([1-9][0-9]{0,2})[mM]$/', $v, $m) === 1 && (int) $m[1] >= 2 && (int) $m[1] <= 512,
+                'post-max' => preg_match('/^([1-9][0-9]{0,2})[mM]$/', $v, $m) === 1 && (int) $m[1] >= 8 && (int) $m[1] <= 512,
+                'max-execution-time' => preg_match('/^[0-9]+$/', $v) === 1 && (int) $v >= 15 && (int) $v <= 600,
+                'max-input-vars' => preg_match('/^[0-9]+$/', $v) === 1 && (int) $v >= 1000 && (int) $v <= 20000,
+                'max-children' => preg_match('/^[0-9]+$/', $v) === 1 && (int) $v >= 2 && (int) $v <= 64,
+                default => false,
+            };
+            if (!$valid) {
+                throw new RuntimeException('Invalid website PHP setting.');
+            }
         }
         if ($action === 'website-csp-set') {
             $policy = (string) ($stdin_input ?? '');

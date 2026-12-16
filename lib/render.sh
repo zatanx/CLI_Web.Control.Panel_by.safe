@@ -20,8 +20,24 @@ prepare_php_socket_dir() {
 }
 
 render_php_pool() {
-  local domain=$1 version=$2 user=$3 ssl=${4:-no} destination cookie_secure=off
+  local domain=$1 version=$2 user=$3 ssl=${4:-no} destination cookie_secure=off record
+  local mem_limit upload_max post_max max_exec max_input_vars max_children terminate_timeout
   [[ "$ssl" == yes ]] && cookie_secure=on
+  record=$(website_record_path "$domain")
+  mem_limit=$(record_get "$record" PHP_MEMORY_LIMIT 2>/dev/null || printf 256M)
+  upload_max=$(record_get "$record" PHP_UPLOAD_MAX 2>/dev/null || printf 32M)
+  post_max=$(record_get "$record" PHP_POST_MAX 2>/dev/null || printf 32M)
+  max_exec=$(record_get "$record" PHP_MAX_EXEC 2>/dev/null || printf 120)
+  max_input_vars=$(record_get "$record" PHP_MAX_INPUT_VARS 2>/dev/null || printf 3000)
+  max_children=$(record_get "$record" PHP_MAX_CHILDREN 2>/dev/null || printf 8)
+  [[ "$mem_limit" =~ ^[1-9][0-9]{1,3}M$ ]] || mem_limit=256M
+  [[ "$upload_max" =~ ^[1-9][0-9]{0,2}M$ ]] || upload_max=32M
+  [[ "$post_max" =~ ^[1-9][0-9]{0,2}M$ ]] || post_max=32M
+  [[ "$max_exec" =~ ^[0-9]+$ ]] && ((max_exec >= 15 && max_exec <= 600)) || max_exec=120
+  [[ "$max_input_vars" =~ ^[0-9]+$ ]] && ((max_input_vars >= 1000 && max_input_vars <= 20000)) || max_input_vars=3000
+  [[ "$max_children" =~ ^[0-9]+$ ]] && ((max_children >= 2 && max_children <= 64)) || max_children=8
+  terminate_timeout=$((max_exec + 30))
+  ((terminate_timeout < 120)) && terminate_timeout=120
   destination="$(php_pool_dir "$version")/$domain.conf"
   atomic_write "$destination" 0640 root root <<EOF
 ; Managed by serverctl. Manual changes may be overwritten.
@@ -33,10 +49,10 @@ listen.owner = www-data
 listen.group = www-data
 listen.mode = 0660
 pm = ondemand
-pm.max_children = 8
+pm.max_children = $max_children
 pm.process_idle_timeout = 10s
 pm.max_requests = 500
-request_terminate_timeout = 120s
+request_terminate_timeout = ${terminate_timeout}s
 catch_workers_output = yes
 php_admin_flag[display_errors] = off
 php_admin_flag[log_errors] = on
@@ -45,6 +61,11 @@ php_admin_flag[allow_url_include] = off
 php_admin_flag[session.cookie_httponly] = on
 php_admin_flag[session.cookie_secure] = $cookie_secure
 php_admin_flag[session.use_strict_mode] = on
+php_admin_value[memory_limit] = $mem_limit
+php_admin_value[upload_max_filesize] = $upload_max
+php_admin_value[post_max_size] = $post_max
+php_admin_value[max_execution_time] = $max_exec
+php_admin_value[max_input_vars] = $max_input_vars
 php_admin_value[error_log] = $WEB_ROOT/$domain/logs/php-error.log
 php_admin_value[open_basedir] = $WEB_ROOT/$domain:/tmp:/usr/share/php
 php_admin_value[upload_tmp_dir] = $WEB_ROOT/$domain/tmp

@@ -246,12 +246,15 @@ dashboard_snapshot() {
   local ufw_out firewall_state=stopped
   ufw_out=$(ufw status 2>/dev/null || true)
   grep -q 'Status: active' <<< "$ufw_out" && firewall_state=running
-  local installed_php_json='' php_v first_php=1
+  local installed_php_json='' php_services_json='' php_v php_svc_state php_is_def first_php=1
   for php_v in $ALLOWED_PHP_VERSIONS; do
     if [[ -x "/usr/sbin/php-fpm$php_v" || -x "/usr/bin/php-fpm$php_v" || -d "$(root_path "/etc/php/$php_v/fpm")" || "$SERVERCTL_TEST_MODE" == 1 ]]; then
-      ((first_php)) || installed_php_json+=','
+      ((first_php)) || { installed_php_json+=','; php_services_json+=','; }
       first_php=0
       installed_php_json+="$(dashboard_json_string "$php_v")"
+      php_svc_state=$(dashboard_service_state "php$php_v-fpm")
+      [[ "$php_v" == "$DEFAULT_PHP_VERSION" ]] && php_is_def=yes || php_is_def=no
+      php_services_json+="{\"version\":$(dashboard_json_string "$php_v"),\"state\":$(dashboard_json_string "$php_svc_state"),\"default\":$(dashboard_json_string "$php_is_def")}"
     fi
   done
   local session_timeout read_only_val read_only_flag=no totp_flag=no totp_enabled_cfg totp_secret_cfg dashboard_port_cfg
@@ -278,8 +281,8 @@ dashboard_snapshot() {
     "$(dashboard_json_string "$firewall_state")"
   printf '"websites":{"total":%s,"https":%s,"ssl_expiring":%s},' "$(dashboard_json_number "$websites")" "$(dashboard_json_number "$https")" "$(dashboard_json_number "$expiring")"
   printf '"updates":{"available":%s,"security":%s,"reboot_required":%s},' "$(dashboard_json_number "$updates")" "$(dashboard_json_number "$security_updates")" "$(dashboard_json_string "$reboot")"
-  printf '"security":{"score":%s},"php":{"default_version":%s,"installed_versions":[%s]},' \
-    "$(dashboard_json_number "$security_score")" "$(dashboard_json_string "$version")" "$installed_php_json"
+  printf '"security":{"score":%s},"php":{"default_version":%s,"installed_versions":[%s],"services":[%s]},' \
+    "$(dashboard_json_number "$security_score")" "$(dashboard_json_string "$version")" "$installed_php_json" "$php_services_json"
   printf '"settings":{"default_php":%s,"backup_retention":%s,"session_timeout":%s,"read_only":%s,"totp_enabled":%s,"ssh_port":%s,"dashboard_port":%s},' \
     "$(dashboard_json_string "$DEFAULT_PHP_VERSION")" "$(dashboard_json_number "$BACKUP_RETENTION")" \
     "$(dashboard_json_number "$session_timeout")" "$(dashboard_json_string "$read_only_flag")" \
@@ -292,6 +295,7 @@ dashboard_snapshot() {
 dashboard_websites() {
   require_root
   local record domain status ssl php root days user upload_limit rate_burst static_cache csp sftp_enabled access_file access_mode base folder first=1
+  local php_mem php_upload php_post php_exec php_vars php_children
   printf '{"status":"success","data":['
   shopt -s nullglob
   for record in "$STATE_DIR"/websites/*.conf; do
@@ -304,6 +308,12 @@ dashboard_websites() {
     static_cache=$(record_get "$record" STATIC_CACHE || printf off)
     csp=$(record_get "$record" CSP || printf '')
     sftp_enabled=$(record_get "$record" SFTP_ENABLED || printf no)
+    php_mem=$(record_get "$record" PHP_MEMORY_LIMIT || printf 256M)
+    php_upload=$(record_get "$record" PHP_UPLOAD_MAX || printf 32M)
+    php_post=$(record_get "$record" PHP_POST_MAX || printf 32M)
+    php_exec=$(record_get "$record" PHP_MAX_EXEC || printf 120)
+    php_vars=$(record_get "$record" PHP_MAX_INPUT_VARS || printf 3000)
+    php_children=$(record_get "$record" PHP_MAX_CHILDREN || printf 8)
     access_file=$(nginx_access_path "$domain")
     access_mode=open
     if [[ -f "$access_file" ]]; then
@@ -313,11 +323,13 @@ dashboard_websites() {
     base=$(web_document_root "$domain")
     if [[ "$root" == "$base/"* ]]; then folder=${root#"$base/"}; else folder=''; fi
     ((first)) || printf ','; first=0
-    printf '{"domain":%s,"status":%s,"https":%s,"php_version":%s,"document_root":%s,"web_folder":%s,"ssl_days":%s,"user":%s,"upload_limit":%s,"rate_burst":%s,"static_cache":%s,"csp":%s,"sftp_enabled":%s,"access_mode":%s}' \
+    printf '{"domain":%s,"status":%s,"https":%s,"php_version":%s,"document_root":%s,"web_folder":%s,"ssl_days":%s,"user":%s,"upload_limit":%s,"rate_burst":%s,"static_cache":%s,"csp":%s,"sftp_enabled":%s,"access_mode":%s,"php_memory_limit":%s,"php_upload_max":%s,"php_post_max":%s,"php_max_exec":%s,"php_max_input_vars":%s,"php_max_children":%s}' \
       "$(dashboard_json_string "$domain")" "$(dashboard_json_string "$status")" "$(dashboard_json_string "$ssl")" \
       "$(dashboard_json_string "$php")" "$(dashboard_json_string "$root")" "$(dashboard_json_string "$folder")" "$(dashboard_json_number "${days:--1}")" \
       "$(dashboard_json_string "$user")" "$(dashboard_json_string "$upload_limit")" "$(dashboard_json_string "$rate_burst")" \
-      "$(dashboard_json_string "$static_cache")" "$(dashboard_json_string "$csp")" "$(dashboard_json_string "$sftp_enabled")" "$(dashboard_json_string "$access_mode")"
+      "$(dashboard_json_string "$static_cache")" "$(dashboard_json_string "$csp")" "$(dashboard_json_string "$sftp_enabled")" "$(dashboard_json_string "$access_mode")" \
+      "$(dashboard_json_string "$php_mem")" "$(dashboard_json_string "$php_upload")" "$(dashboard_json_string "$php_post")" \
+      "$(dashboard_json_number "$php_exec")" "$(dashboard_json_number "$php_vars")" "$(dashboard_json_number "$php_children")"
   done
   shopt -u nullglob
   printf ']}\n'
@@ -786,6 +798,9 @@ dashboard_action() {
     website-root) (($# == 2)) || die 'website-root requires DOMAIN FOLDER.' "$EXIT_INVALID_ARGUMENT"; website_root "$1" "$2" ;;
     website-remove) (($# == 1)) || die 'website-remove requires one domain.' "$EXIT_INVALID_ARGUMENT"; job_run_in_root_namespace website remove "$1" ;;
     website-php-set) (($# == 2)) || die 'website-php-set requires DOMAIN VERSION.' "$EXIT_INVALID_ARGUMENT"; php_set "$1" "$2" ;;
+    website-php-config) (($# == 3)) || die 'website-php-config requires DOMAIN KEY VALUE.' "$EXIT_INVALID_ARGUMENT"; php_config_set "$1" "$2" "$3" ;;
+    php-fpm-reload) (($# == 1)) || die 'php-fpm-reload requires VERSION.' "$EXIT_INVALID_ARGUMENT"; php_service_action reload "$1" ;;
+    php-fpm-restart) (($# == 1)) || die 'php-fpm-restart requires VERSION.' "$EXIT_INVALID_ARGUMENT"; php_service_action restart "$1" ;;
     website-csp-set)
       [[ "$#" -eq 2 && "${2:-}" == --stdin ]] || die 'website-csp-set requires DOMAIN --stdin.' "$EXIT_INVALID_ARGUMENT"
       local csp_policy=''
