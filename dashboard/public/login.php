@@ -53,13 +53,13 @@ $pending_2fa = dashboard_has_pending_2fa();
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <title>Web Server Manager — Login</title>
     <link rel="icon" type="image/svg+xml" href="assets/favicon.svg">
-    <link rel="stylesheet" href="assets/css/dashboard.css">
+    <link rel="stylesheet" href="assets/css/dashboard.css?v=3">
     <?php if (!$pending_2fa && $bot_enabled && $bot_provider === 'recaptcha_v3'): ?><script src="https://www.google.com/recaptcha/api.js?render=<?= h($bot_site_key) ?>" defer></script><?php endif; ?>
     <?php if (!$pending_2fa && $bot_enabled && $bot_provider === 'turnstile'): ?><script src="https://challenges.cloudflare.com/turnstile/v0/api.js" async defer></script><?php endif; ?>
 </head>
 <body class="login-page" data-bot-provider="<?= h((!$pending_2fa && $bot_enabled) ? $bot_provider : 'none') ?>" data-bot-site-key="<?= h($bot_site_key) ?>">
 <div class="login-stage">
-<img class="login-wing login-wing-left" src="assets/wing.png?v=2" width="560" height="519" alt="" aria-hidden="true">
+<img class="login-wing login-wing-left" src="assets/wing.png?v=3" width="640" height="585" alt="" aria-hidden="true">
 <main class="login-card" aria-label="Login">
     <?php if ($error !== ''): ?><div class="alert alert-danger" role="alert"><?= h($error) ?></div><?php endif; ?>
     <?php if ($pending_2fa): ?>
@@ -91,7 +91,7 @@ $pending_2fa = dashboard_has_pending_2fa();
     <?php endif; ?>
     <p class="login-footnote">Protected sessions and administrative audit logging are enabled.</p>
 </main>
-<img class="login-wing login-wing-right" src="assets/wing.png?v=2" width="560" height="519" alt="" aria-hidden="true">
+<img class="login-wing login-wing-right" src="assets/wing.png?v=3" width="640" height="585" alt="" aria-hidden="true">
 </div>
 <script src="assets/js/login.js" defer></script>
 </body>
