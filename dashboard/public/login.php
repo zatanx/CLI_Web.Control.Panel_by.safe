@@ -58,6 +58,8 @@ $pending_2fa = dashboard_has_pending_2fa();
     <?php if (!$pending_2fa && $bot_enabled && $bot_provider === 'turnstile'): ?><script src="https://challenges.cloudflare.com/turnstile/v0/api.js" async defer></script><?php endif; ?>
 </head>
 <body class="login-page" data-bot-provider="<?= h((!$pending_2fa && $bot_enabled) ? $bot_provider : 'none') ?>" data-bot-site-key="<?= h($bot_site_key) ?>">
+<div class="login-stage">
+<img class="login-wing login-wing-left" src="assets/wing.svg" alt="" aria-hidden="true">
 <main class="login-card" aria-label="Login">
     <?php if ($error !== ''): ?><div class="alert alert-danger" role="alert"><?= h($error) ?></div><?php endif; ?>
     <?php if ($pending_2fa): ?>
@@ -89,6 +91,8 @@ $pending_2fa = dashboard_has_pending_2fa();
     <?php endif; ?>
     <p class="login-footnote">Protected sessions and administrative audit logging are enabled.</p>
 </main>
+<img class="login-wing login-wing-right" src="assets/wing.svg" alt="" aria-hidden="true">
+</div>
 <script src="assets/js/login.js" defer></script>
 </body>
 </html>
