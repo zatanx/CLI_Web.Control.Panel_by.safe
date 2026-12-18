@@ -58,11 +58,7 @@ $pending_2fa = dashboard_has_pending_2fa();
     <?php if (!$pending_2fa && $bot_enabled && $bot_provider === 'turnstile'): ?><script src="https://challenges.cloudflare.com/turnstile/v0/api.js" async defer></script><?php endif; ?>
 </head>
 <body class="login-page" data-bot-provider="<?= h((!$pending_2fa && $bot_enabled) ? $bot_provider : 'none') ?>" data-bot-site-key="<?= h($bot_site_key) ?>">
-<main class="login-card" aria-labelledby="login-title">
-    <div class="brand-mark">WS</div>
-    <p class="eyebrow">WEB SERVER MANAGER · v<?= h(SERVERCTL_VERSION) ?></p>
-    <h1 id="login-title"><?= $pending_2fa ? 'Two-Factor Verification' : 'Sign in to Dashboard' ?></h1>
-    <p class="muted"><?= $pending_2fa ? 'Enter the 6-digit code from your authenticator app' : 'Secure server operations console' ?></p>
+<main class="login-card" aria-label="Login">
     <?php if ($error !== ''): ?><div class="alert alert-danger" role="alert"><?= h($error) ?></div><?php endif; ?>
     <?php if ($pending_2fa): ?>
     <form method="post" autocomplete="off">
