@@ -56,7 +56,22 @@ website_root() {
     sftp_repair_content_permissions "$document_root" || die "Unable to prepare the selected website folder." "$EXIT_SYSTEM"
   fi
   ROLLBACK_FILES=(); backup_config_file "$nginx_file"
-  render_nginx_site "$domain" "$php" "$ssl" "$csp" "$upload_limit" "$rate_burst" "$static_cache" "$nginx_file" "$document_root"
+  if [[ -f "$nginx_file" ]] && grep -Eq '^[[:space:]]*root[[:space:]]+[^;]+;' "$nginx_file"; then
+    local root_tmp
+    root_tmp=$(mktemp)
+    awk -v new_root="$document_root" '
+      /^[[:space:]]*root[[:space:]]+[^;]+;/ {
+        match($0, /^[[:space:]]*/)
+        print substr($0, 1, RLENGTH) "root " new_root ";"
+        next
+      }
+      { print }
+    ' "$nginx_file" > "$root_tmp"
+    atomic_write "$nginx_file" 0644 root root < "$root_tmp"
+    rm -f -- "$root_tmp"
+  else
+    render_nginx_site "$domain" "$php" "$ssl" "$csp" "$upload_limit" "$rate_burst" "$static_cache" "$nginx_file" "$document_root"
+  fi
   if ! validate_nginx; then rollback_configs; die "Nginx rejected the selected website folder; configuration restored." "$EXIT_VALIDATION"; fi
   run_cmd systemctl reload nginx
   update_record_value "$record" DOCUMENT_ROOT "$document_root"; commit_configs
@@ -238,7 +253,23 @@ website_csp() {
   local record php ssl nginx_file upload_limit rate_burst static_cache
   record=$(website_record_path "$domain"); php=$(record_get "$record" PHP_VERSION); ssl=$(record_get "$record" SSL); nginx_file="$(nginx_available_dir)/$domain.conf"
   upload_limit=$(record_get "$record" UPLOAD_LIMIT || printf 32m); rate_burst=$(record_get "$record" RATE_BURST || printf 40); static_cache=$(record_get "$record" STATIC_CACHE || printf off)
-  ROLLBACK_FILES=(); backup_config_file "$nginx_file"; render_nginx_site "$domain" "$php" "$ssl" "$policy" "$upload_limit" "$rate_burst" "$static_cache"
+  ROLLBACK_FILES=(); backup_config_file "$nginx_file"
+  if [[ -f "$nginx_file" ]] && grep -Eq '^[[:space:]]*add_header[[:space:]]+Content-Security-Policy[[:space:]]+' "$nginx_file"; then
+    local csp_tmp
+    csp_tmp=$(mktemp)
+    awk -v new_csp="$policy" '
+      /^[[:space:]]*add_header[[:space:]]+Content-Security-Policy[[:space:]]+/ {
+        match($0, /^[[:space:]]*/)
+        print substr($0, 1, RLENGTH) "add_header Content-Security-Policy \"" new_csp "\" always;"
+        next
+      }
+      { print }
+    ' "$nginx_file" > "$csp_tmp"
+    atomic_write "$nginx_file" 0644 root root < "$csp_tmp"
+    rm -f -- "$csp_tmp"
+  else
+    render_nginx_site "$domain" "$php" "$ssl" "$policy" "$upload_limit" "$rate_burst" "$static_cache"
+  fi
   if ! validate_nginx; then rollback_configs; die "Nginx rejected the CSP; configuration restored." "$EXIT_VALIDATION"; fi
   run_cmd systemctl reload nginx; update_record_value "$record" CSP "$policy"; commit_configs
   ok "CSP updated for $domain."

@@ -62,7 +62,10 @@ _php_set_locked() {
   [[ "$old_version" != "$new_version" ]] || { ok "$domain already uses PHP $new_version."; return; }
   old_pool="$(php_pool_dir "$old_version")/$domain.conf"; new_pool="$(php_pool_dir "$new_version")/$domain.conf"; nginx_file="$(nginx_available_dir)/$domain.conf"
   ROLLBACK_FILES=(); backup_config_file "$old_pool"; backup_config_file "$nginx_file"
-  render_php_pool "$domain" "$new_version" "$user" "$ssl"; render_nginx_site "$domain" "$new_version" "$ssl" "$csp" "$upload_limit" "$rate_burst" "$static_cache"
+  render_php_pool "$domain" "$new_version" "$user" "$ssl"
+  if [[ ! -f "$nginx_file" ]]; then
+    render_nginx_site "$domain" "$new_version" "$ssl" "$csp" "$upload_limit" "$rate_burst" "$static_cache"
+  fi
   if ! validate_php_fpm "$new_version" || ! validate_nginx; then
     rm -f -- "$new_pool"; rollback_configs; die "Validation failed; configuration restored." "$EXIT_VALIDATION"
   fi
