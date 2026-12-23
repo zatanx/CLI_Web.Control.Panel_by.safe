@@ -17,7 +17,7 @@ $read_only = dashboard_config('DASHBOARD_READ_ONLY', '0') === '1';
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <title>Web Server Manager</title>
     <link rel="icon" type="image/svg+xml" href="assets/favicon.svg">
-    <link rel="stylesheet" href="assets/css/dashboard.css?v=3">
+    <link rel="stylesheet" href="assets/css/dashboard.css?v=4">
 </head>
 <body data-api-url="api/index.php" data-csrf-token="<?= h($csrf) ?>" data-read-only="<?= $read_only ? '1' : '0' ?>">
 <div class="app-shell">
@@ -296,9 +296,66 @@ $read_only = dashboard_config('DASHBOARD_READ_ONLY', '0') === '1';
             </section>
 
             <section class="dashboard-section" data-panel="sftp">
-                <div class="section-heading"><div><h2>SFTP Users</h2><p class="muted">Per-website chrooted SFTP accounts with SSH public key management, auth modes, connection profiles, and permission repair.</p></div><button class="button button-ghost" type="button" data-sftp-refresh>Refresh</button></div>
-                <section class="panel">
-                    <div class="table-wrap"><table><thead><tr><th>Website</th><th>User</th><th>Status</th><th>Auth Mode</th><th>SSH Keys</th><th>Port</th><th>Actions</th></tr></thead><tbody data-sftp-list><tr><td colspan="7" class="empty-state">Loading…</td></tr></tbody></table></div>
+                <div class="section-heading">
+                    <div>
+                        <h2>SFTP Users</h2>
+                        <p class="muted">Per-website primary and additional chrooted SFTP accounts with custom passwords, SSH keys, auth modes, connection profiles, and permission repair.</p>
+                    </div>
+                    <div>
+                        <button class="button button-primary" type="button" data-sftp-add-toggle>+ Add SFTP User</button>
+                        <button class="button button-ghost" type="button" data-sftp-refresh>Refresh</button>
+                    </div>
+                </div>
+                <section class="panel section-spacer-sm" data-sftp-add-panel hidden>
+                    <div class="panel-heading">
+                        <div>
+                            <h3>Add Additional SFTP User</h3>
+                            <p class="muted">Creates an isolated chrooted SFTP account for a website (up to 10 additional users per site) with scoped POSIX ACL write access.</p>
+                        </div>
+                        <button class="button button-ghost" type="button" data-sftp-add-cancel>Close</button>
+                    </div>
+                    <form class="stack-form" data-sftp-add-form>
+                        <div class="action-grid">
+                            <div>
+                                <label>Website
+                                    <select data-sftp-add-domain required></select>
+                                </label>
+                                <label>Username handle (2–18 chars: a-z, 0-9, _, -)
+                                    <input type="text" data-sftp-add-handle minlength="2" maxlength="18" pattern="[a-zA-Z][a-zA-Z0-9_-]{1,17}" required placeholder="e.g. alice, deploy, designer">
+                                </label>
+                                <p class="muted section-spacer-sm">Linux SFTP username: <code data-sftp-add-preview>sftp_user_xxxxxx</code></p>
+                                <label>Label (optional)
+                                    <input type="text" data-sftp-add-label maxlength="64" placeholder="e.g. Alice Developer">
+                                </label>
+                            </div>
+                            <div>
+                                <label>Subfolder under /public (optional)
+                                    <input type="text" data-sftp-add-folder maxlength="128" placeholder="blank = full /public (e.g. uploads or wp-content/themes)">
+                                </label>
+                                <label>Password mode
+                                    <select data-sftp-add-pw-mode>
+                                        <option value="auto">Auto-generate strong password (shown once)</option>
+                                        <option value="custom">Set custom password</option>
+                                    </select>
+                                </label>
+                                <div data-sftp-add-pw-wrap hidden>
+                                    <label>Custom password (10–128 chars)
+                                        <input type="password" data-sftp-add-pw minlength="10" maxlength="128" autocomplete="new-password" placeholder="At least 10 characters">
+                                    </label>
+                                    <label>Confirm password
+                                        <input type="password" data-sftp-add-pw-confirm minlength="10" maxlength="128" autocomplete="new-password" placeholder="Re-enter custom password">
+                                    </label>
+                                </div>
+                            </div>
+                        </div>
+                        <div class="button-row">
+                            <button class="button button-primary" type="submit">Create SFTP User</button>
+                            <button class="button button-ghost" type="button" data-sftp-add-cancel>Cancel</button>
+                        </div>
+                    </form>
+                </section>
+                <section class="panel section-spacer-sm">
+                    <div class="table-wrap"><table><thead><tr><th>Website</th><th>User</th><th>Role</th><th>Path</th><th>Status</th><th>Auth Mode</th><th>SSH Keys</th><th>Port</th><th>Actions</th></tr></thead><tbody data-sftp-list><tr><td colspan="9" class="empty-state">Loading…</td></tr></tbody></table></div>
                 </section>
                 <section class="panel section-spacer" data-sftp-manage hidden>
                     <div class="panel-heading">
@@ -309,6 +366,7 @@ $read_only = dashboard_config('DASHBOARD_READ_ONLY', '0') === '1';
                         <div>
                             <button class="button button-secondary" type="button" data-sftp-manage-connect>Connection Info</button>
                             <button class="button button-secondary" type="button" data-sftp-manage-repair>Fix Permissions</button>
+                            <button class="button button-danger" type="button" data-sftp-manage-remove hidden>Remove User</button>
                             <button class="button button-ghost" type="button" data-sftp-manage-close>Close</button>
                         </div>
                     </div>
@@ -327,9 +385,25 @@ $read_only = dashboard_config('DASHBOARD_READ_ONLY', '0') === '1';
                                     </div>
                                 </label>
                             </form>
+                            <div class="section-spacer" data-sftp-password-section>
+                                <h4>Password Management</h4>
+                                <p class="muted" data-sftp-password-note>Set a custom password (10–128 characters) or generate a random 32-character password.</p>
+                                <form class="stack-form section-spacer-sm" data-sftp-password-form>
+                                    <label>New custom password (10–128 chars)
+                                        <input type="password" data-sftp-custom-pw minlength="10" maxlength="128" required autocomplete="new-password" placeholder="Enter new SFTP password">
+                                    </label>
+                                    <label>Confirm password
+                                        <input type="password" data-sftp-custom-pw-confirm minlength="10" maxlength="128" required autocomplete="new-password" placeholder="Confirm new SFTP password">
+                                    </label>
+                                    <div class="button-row">
+                                        <button class="button button-primary" type="submit">Set Custom Password</button>
+                                        <button class="button button-secondary" type="button" data-sftp-random-pw>Generate Random Password</button>
+                                    </div>
+                                </form>
+                            </div>
                             <div class="section-spacer">
                                 <h4>Upload Permission Repair</h4>
-                                <p class="muted">Fixes chroot ownership (<code>root:root 0755</code>), setgid inheritance (<code>user:www-data 2750</code>) on <code>/public</code>, and <code>www-data</code> group read/traverse permissions on uploaded files to prevent HTTP 403 errors.</p>
+                                <p class="muted">Fixes chroot ownership (<code>root:root 0755</code>), setgid inheritance (<code>user:www-data 2750</code>) on <code>/public</code>, <code>www-data</code> read permissions, and additional user ACLs.</p>
                                 <div class="button-row">
                                     <button class="button button-secondary" type="button" data-sftp-manage-repair>Repair Permissions Now</button>
                                 </div>
@@ -337,7 +411,7 @@ $read_only = dashboard_config('DASHBOARD_READ_ONLY', '0') === '1';
                         </div>
                         <form class="stack-form sub-panel" data-sftp-key-form>
                             <h4>Add SSH Public Key</h4>
-                            <p class="muted">Keys are stored outside the chroot in root-managed <code>/etc/ssh/serverctl-authorized-keys/</code> (up to 20 keys per site).</p>
+                            <p class="muted">Keys are stored outside the chroot in root-managed <code>/etc/ssh/serverctl-authorized-keys/</code> (up to 20 keys per account).</p>
                             <label>Label (optional)
                                 <input type="text" data-sftp-key-label maxlength="64" placeholder="e.g. MacBook Pro, GitHub Actions">
                             </label>
@@ -567,6 +641,6 @@ $read_only = dashboard_config('DASHBOARD_READ_ONLY', '0') === '1';
 </div>
 
 <div class="toast" data-toast role="status" aria-live="polite"></div>
-<script src="assets/js/dashboard.js?v=3" defer></script>
+<script src="assets/js/dashboard.js?v=4" defer></script>
 </body>
 </html>

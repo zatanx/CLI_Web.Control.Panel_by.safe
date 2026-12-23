@@ -35,7 +35,7 @@
     let installedPhpVersions = ['8.3'];
     let websitesCache = [];
     let sftpCache = [];
-    let activeSftpDomain = '';
+    let activeSftpTarget = '';
     let activeSftpConnectItem = null;
     let activeWebsiteDomain = '';
     let activeJobPoll = null;
@@ -834,6 +834,56 @@
         .replace(/"/g, '&quot;')
         .replace(/'/g, '&apos;');
 
+    const encodeFileZillaRemoteDir = (remotePath) => {
+        const clean = String(remotePath || '/public').replace(/^\/+|\/+$/g, '');
+        if (!clean) return '1 0';
+        const encoder = typeof TextEncoder !== 'undefined' ? new TextEncoder() : null;
+        const parts = clean.split('/').filter(Boolean).map((seg) => {
+            const len = encoder ? encoder.encode(seg).length : seg.length;
+            return `${len} ${seg}`;
+        });
+        return `1 0 ${parts.join(' ')}`;
+    };
+
+    const getSftpItem = (target) => sftpCache.find((entry) => (entry.target || entry.domain) === target);
+
+    const updateSftpAddPreview = () => {
+        const domainSel = qs('[data-sftp-add-domain]');
+        const handleInput = qs('[data-sftp-add-handle]');
+        const previewEl = qs('[data-sftp-add-preview]');
+        if (!previewEl) return;
+        const domain = domainSel?.value || '';
+        const primary = sftpCache.find((entry) => entry.account_type === 'primary' && entry.domain === domain);
+        const match = String(primary?.user || '').match(/_([a-f0-9]{6})$/);
+        const digest = match ? match[1] : 'xxxxxx';
+        const rawHandle = (handleInput?.value || '').trim().toLowerCase().replace(/[^a-z0-9_-]/g, '').slice(0, 18);
+        previewEl.textContent = `sftp_${rawHandle || 'user'}_${digest}`;
+    };
+
+    const populateSftpDomainSelect = () => {
+        const select = qs('[data-sftp-add-domain]');
+        if (!select) return;
+        const current = select.value;
+        const domains = [];
+        sftpCache.forEach((entry) => {
+            if (entry.account_type === 'primary' && entry.domain && !domains.includes(entry.domain)) domains.push(entry.domain);
+        });
+        select.replaceChildren();
+        if (!domains.length) {
+            const opt = document.createElement('option');
+            opt.value = ''; opt.textContent = 'No websites available';
+            select.appendChild(opt);
+        } else {
+            domains.forEach((domain) => {
+                const opt = document.createElement('option');
+                opt.value = domain; opt.textContent = domain;
+                select.appendChild(opt);
+            });
+            if (current && domains.includes(current)) select.value = current;
+        }
+        updateSftpAddPreview();
+    };
+
     const closeSftpConnectModal = () => {
         if (!sftpConnectModal) return;
         sftpConnectModal.hidden = true;
@@ -848,8 +898,9 @@
         const port = item.port || 22;
         const remotePath = item.path || '/public';
         const authLabel = item.auth_mode === 'key-only' ? 'SSH Key Only (Password Disabled)' : 'Password + SSH Key';
-        setText('[data-sftp-connect-title]', `SFTP Connection Info — ${item.domain}`);
-        setText('[data-sftp-connect-note]', `Protocol: SFTP · Auth Mode: ${authLabel} · Status: ${item.enabled === 'yes' ? 'Enabled' : 'Disabled'}`);
+        const roleLabel = item.account_type === 'additional' ? 'Additional User' : 'Primary Owner';
+        setText('[data-sftp-connect-title]', `SFTP Connection Info — ${item.user}`);
+        setText('[data-sftp-connect-note]', `Website: ${item.domain} · Role: ${roleLabel} · Auth: ${authLabel} · Status: ${item.enabled === 'yes' ? 'Enabled' : 'Disabled'}`);
         if (qs('[data-sc-host]')) qs('[data-sc-host]').value = escapeText(item.domain);
         if (qs('[data-sc-port]')) qs('[data-sc-port]').value = escapeText(port);
         if (qs('[data-sc-path]')) qs('[data-sc-path]').value = escapeText(remotePath);
@@ -885,7 +936,9 @@
         if (!activeSftpConnectItem) return;
         const item = activeSftpConnectItem;
         const port = item.port || 22;
+        const remotePath = item.path || '/public';
         const logonType = item.auth_mode === 'key-only' ? '5' : '2';
+        const profileName = item.account_type === 'additional' ? `${item.domain} — ${item.user} (SFTP)` : `${item.domain} (SFTP)`;
         const xml = [
             '<?xml version="1.0" encoding="UTF-8"?>',
             '<FileZilla3 version="3.66.0" platform="*">',
@@ -899,8 +952,8 @@
             `      <Logontype>${logonType}</Logontype>`,
             '      <EncodingType>Auto</EncodingType>',
             '      <BypassProxy>0</BypassProxy>',
-            `      <Name>${escapeXml(item.domain)} (SFTP)</Name>`,
-            '      <RemoteDir>1 0 6 public</RemoteDir>',
+            `      <Name>${escapeXml(profileName)}</Name>`,
+            `      <RemoteDir>${escapeXml(encodeFileZillaRemoteDir(remotePath))}</RemoteDir>`,
             '      <SyncBrowsing>0</SyncBrowsing>',
             '      <DirectoryComparison>0</DirectoryComparison>',
             '    </Server>',
@@ -912,7 +965,7 @@
         const url = URL.createObjectURL(blob);
         const link = document.createElement('a');
         link.href = url;
-        link.download = `filezilla-sftp-${String(item.domain || 'site').replace(/[^a-zA-Z0-9._-]/g, '_')}.xml`;
+        link.download = `filezilla-sftp-${String(item.user || item.domain || 'site').replace(/[^a-zA-Z0-9._-]/g, '_')}.xml`;
         document.body.appendChild(link);
         link.click();
         link.remove();
@@ -920,18 +973,36 @@
         showToast('FileZilla profile downloaded.');
     });
 
-    const openSftpManage = (domain, scrollIntoView = false) => {
+    const openSftpManage = (target, scrollIntoView = false) => {
         const panel = qs('[data-sftp-manage]');
-        const item = sftpCache.find((entry) => entry.domain === domain);
+        const item = getSftpItem(target);
         if (!panel || !item) return;
-        activeSftpDomain = item.domain;
+        activeSftpTarget = item.target || item.domain;
         panel.hidden = false;
         const keys = Array.isArray(item.keys) ? item.keys : [];
+        const isAdditional = item.account_type === 'additional';
         const authLabel = item.auth_mode === 'key-only' ? 'SSH Key Only' : 'Password + SSH Key';
-        setText('[data-sftp-manage-title]', `Manage SFTP — ${item.domain}`);
-        setText('[data-sftp-manage-meta]', `User: ${item.user || '—'} · Status: ${item.enabled === 'yes' ? 'Enabled' : 'Disabled'} · Auth: ${authLabel} · Port: ${item.port || 22} · Root: ${item.root || '—'}`);
+        const roleLabel = isAdditional ? `Additional (${item.label || item.user})` : 'Primary Owner';
+        setText('[data-sftp-manage-title]', `Manage SFTP — ${item.user}`);
+        setText('[data-sftp-manage-meta]', `Website: ${item.domain} · Role: ${roleLabel} · Status: ${item.enabled === 'yes' ? 'Enabled' : 'Disabled'} · Auth: ${authLabel} · Path: ${item.path || '/public'} · Port: ${item.port || 22}`);
+        const removeBtn = qs('[data-sftp-manage-remove]');
+        if (removeBtn) removeBtn.hidden = !isAdditional;
         const modeSelect = qs('[data-sftp-auth-mode]');
         if (modeSelect) modeSelect.value = item.auth_mode === 'key-only' ? 'key-only' : 'password+key';
+
+        const pwForm = qs('[data-sftp-password-form]');
+        const pwNote = qs('[data-sftp-password-note]');
+        if (item.enabled !== 'yes') {
+            if (pwForm) pwForm.hidden = true;
+            if (pwNote) pwNote.textContent = 'Enable this SFTP account first to set or reset its password.';
+        } else if (item.auth_mode === 'key-only') {
+            if (pwForm) pwForm.hidden = true;
+            if (pwNote) pwNote.textContent = 'Password login is disabled in SSH Key Only mode. Switch to Password + SSH Key to set a password.';
+        } else {
+            if (pwForm) { pwForm.hidden = false; pwForm.reset(); }
+            if (pwNote) pwNote.textContent = 'Set a custom password (10–128 characters) or generate a random 32-character password.';
+        }
+
         setText('[data-sftp-keys-count]', `${keys.length} / 20`);
 
         const keysBody = qs('[data-sftp-keys-list]');
@@ -970,18 +1041,34 @@
             const res = await apiGet('sftp');
             const list = Array.isArray(res.data) ? res.data : [];
             sftpCache = list;
+            populateSftpDomainSelect();
             root.replaceChildren();
             if (!list.length) {
-                root.innerHTML = '<tr><td colspan="7" class="empty-state">No SFTP accounts configured.</td></tr>';
+                root.innerHTML = '<tr><td colspan="9" class="empty-state">No SFTP accounts configured.</td></tr>';
                 const panel = qs('[data-sftp-manage]');
                 if (panel) panel.hidden = true;
-                activeSftpDomain = '';
+                activeSftpTarget = '';
                 return;
             }
             list.forEach((item) => {
+                const target = item.target || item.domain;
+                const isAdditional = item.account_type === 'additional';
                 const row = document.createElement('tr');
                 const tdDomain = document.createElement('td'); tdDomain.textContent = escapeText(item.domain);
-                const tdUser = document.createElement('td'); tdUser.className = 'mono-cell'; tdUser.textContent = escapeText(item.user);
+                const tdUser = document.createElement('td'); tdUser.className = 'mono-cell';
+                tdUser.textContent = escapeText(item.user);
+                if (isAdditional && item.label && item.label !== item.user) {
+                    const sub = document.createElement('span');
+                    sub.className = 'sftp-user-label';
+                    sub.textContent = escapeText(item.label);
+                    tdUser.appendChild(sub);
+                }
+                const tdRole = document.createElement('td');
+                const roleBadge = document.createElement('span');
+                roleBadge.className = `badge ${isAdditional ? 'badge-warn' : 'badge-info'}`;
+                roleBadge.textContent = isAdditional ? 'Additional' : 'Primary';
+                tdRole.appendChild(roleBadge);
+                const tdPath = document.createElement('td'); tdPath.className = 'mono-cell'; tdPath.textContent = escapeText(item.path || '/public');
                 const tdStatus = document.createElement('td');
                 const statusBadge = document.createElement('span');
                 statusBadge.className = `badge ${item.enabled === 'yes' ? 'badge-ok' : ''}`;
@@ -1005,52 +1092,56 @@
                 const manageBtn = document.createElement('button');
                 manageBtn.type = 'button'; manageBtn.className = 'button button-primary button-small';
                 manageBtn.textContent = 'Manage';
-                manageBtn.dataset.sftpManageOpen = item.domain;
+                manageBtn.dataset.sftpManageOpen = target;
                 td.appendChild(manageBtn);
 
                 const connectBtn = document.createElement('button');
                 connectBtn.type = 'button'; connectBtn.className = 'button button-secondary button-small';
                 connectBtn.textContent = 'Connect';
-                connectBtn.dataset.sftpConnectOpen = item.domain;
+                connectBtn.dataset.sftpConnectOpen = target;
                 td.appendChild(connectBtn);
 
-                const repairBtn = document.createElement('button');
-                repairBtn.type = 'button'; repairBtn.className = 'button button-secondary button-small';
-                repairBtn.textContent = 'Fix Permissions';
-                repairBtn.dataset.sftpAction = 'sftp-repair-permissions';
-                repairBtn.dataset.sftpDomain = item.domain;
-                td.appendChild(repairBtn);
-
-                if (item.enabled === 'yes' && item.auth_mode !== 'key-only') {
-                    const pw = document.createElement('button');
-                    pw.type = 'button'; pw.className = 'button button-secondary button-small'; pw.textContent = 'Reset Password';
-                    pw.dataset.sftpAction = 'sftp-password'; pw.dataset.sftpDomain = item.domain;
-                    td.appendChild(pw);
+                if (!isAdditional) {
+                    const repairBtn = document.createElement('button');
+                    repairBtn.type = 'button'; repairBtn.className = 'button button-secondary button-small';
+                    repairBtn.textContent = 'Fix Permissions';
+                    repairBtn.dataset.sftpAction = 'sftp-repair-permissions';
+                    repairBtn.dataset.sftpTarget = item.domain;
+                    td.appendChild(repairBtn);
                 }
 
                 const toggle = document.createElement('button');
                 toggle.type = 'button';
-                toggle.className = `button ${item.enabled === 'yes' ? 'button-danger' : 'button-secondary'} button-small`;
+                toggle.className = `button ${item.enabled === 'yes' ? 'button-secondary' : 'button-secondary'} button-small`;
                 toggle.textContent = item.enabled === 'yes' ? 'Disable' : 'Enable';
                 toggle.dataset.sftpAction = item.enabled === 'yes' ? 'sftp-disable' : 'sftp-enable';
-                toggle.dataset.sftpDomain = item.domain;
+                toggle.dataset.sftpTarget = target;
                 td.appendChild(toggle);
 
-                row.append(tdDomain, tdUser, tdStatus, tdAuth, tdKeys, tdPort, td);
+                if (isAdditional) {
+                    const rmBtn = document.createElement('button');
+                    rmBtn.type = 'button'; rmBtn.className = 'button button-danger button-small';
+                    rmBtn.textContent = 'Remove';
+                    rmBtn.dataset.sftpAction = 'sftp-user-remove';
+                    rmBtn.dataset.sftpTarget = target;
+                    td.appendChild(rmBtn);
+                }
+
+                row.append(tdDomain, tdUser, tdRole, tdPath, tdStatus, tdAuth, tdKeys, tdPort, td);
                 root.appendChild(row);
             });
-            if (activeSftpDomain && list.some((entry) => entry.domain === activeSftpDomain)) {
-                openSftpManage(activeSftpDomain, false);
-            } else if (activeSftpDomain) {
+            if (activeSftpTarget && getSftpItem(activeSftpTarget)) {
+                openSftpManage(activeSftpTarget, false);
+            } else if (activeSftpTarget) {
                 const panel = qs('[data-sftp-manage]');
                 if (panel) panel.hidden = true;
-                activeSftpDomain = '';
+                activeSftpTarget = '';
             }
         } catch (error) { showToast(error.message, true); }
     };
 
     const runSftpRepairPermissions = async (domain, triggerBtn = null) => {
-        const confirmRes = await showConfirmModal(`Repair SFTP and Nginx upload permissions for ${domain}?`);
+        const confirmRes = await showConfirmModal(`Repair SFTP and Nginx upload permissions (and additional user ACLs) for ${domain}?`);
         if (!confirmRes.ok) return;
         if (triggerBtn) triggerBtn.disabled = true;
         try {
@@ -1061,19 +1152,106 @@
         finally { if (triggerBtn) triggerBtn.disabled = false; }
     };
 
+    const removeSftpExtraUser = async (username, triggerBtn = null) => {
+        const item = getSftpItem(username);
+        const confirmRes = await showConfirmModal(`Permanently remove additional SFTP user ${username}${item?.domain ? ` (${item.domain})` : ''}? Its Linux account, SSH keys, and ACLs will be deleted.`);
+        if (!confirmRes.ok) return;
+        if (triggerBtn) triggerBtn.disabled = true;
+        try {
+            await apiPost('sftp-user-remove', username, true);
+            showToast(`Additional SFTP user ${username} removed.`);
+            if (activeSftpTarget === username) {
+                const panel = qs('[data-sftp-manage]');
+                if (panel) panel.hidden = true;
+                activeSftpTarget = '';
+            }
+            await loadSftp();
+        } catch (error) { showToast(error.message, true); }
+        finally { if (triggerBtn) triggerBtn.disabled = false; }
+    };
+
     qs('[data-sftp-refresh]')?.addEventListener('click', loadSftp);
+    qs('[data-sftp-add-toggle]')?.addEventListener('click', () => {
+        const panel = qs('[data-sftp-add-panel]');
+        if (!panel) return;
+        panel.hidden = !panel.hidden;
+        if (!panel.hidden) {
+            populateSftpDomainSelect();
+            qs('[data-sftp-add-handle]')?.focus();
+        }
+    });
+    qsa('[data-sftp-add-cancel]').forEach((btn) => btn.addEventListener('click', () => {
+        const panel = qs('[data-sftp-add-panel]');
+        if (panel) panel.hidden = true;
+    }));
+    qs('[data-sftp-add-domain]')?.addEventListener('change', updateSftpAddPreview);
+    qs('[data-sftp-add-handle]')?.addEventListener('input', updateSftpAddPreview);
+    qs('[data-sftp-add-pw-mode]')?.addEventListener('change', (event) => {
+        const wrap = qs('[data-sftp-add-pw-wrap]');
+        const isCustom = event.target.value === 'custom';
+        if (wrap) wrap.hidden = !isCustom;
+        const pw1 = qs('[data-sftp-add-pw]');
+        const pw2 = qs('[data-sftp-add-pw-confirm]');
+        if (pw1) { pw1.required = isCustom; if (!isCustom) pw1.value = ''; }
+        if (pw2) { pw2.required = isCustom; if (!isCustom) pw2.value = ''; }
+    });
+
+    qs('[data-sftp-add-form]')?.addEventListener('submit', async (event) => {
+        event.preventDefault();
+        const domain = (qs('[data-sftp-add-domain]')?.value || '').trim();
+        const handle = (qs('[data-sftp-add-handle]')?.value || '').trim().toLowerCase();
+        const label = (qs('[data-sftp-add-label]')?.value || '').trim();
+        const folder = (qs('[data-sftp-add-folder]')?.value || '').trim().replace(/^\/+|\/+$/g, '');
+        const pwMode = qs('[data-sftp-add-pw-mode]')?.value || 'auto';
+        const pw1 = qs('[data-sftp-add-pw]')?.value || '';
+        const pw2 = qs('[data-sftp-add-pw-confirm]')?.value || '';
+        if (!domain) { showToast('Select a website first.', true); return; }
+        if (!/^[a-z][a-z0-9_-]{1,17}$/.test(handle)) { showToast('Handle must be 2–18 lowercase letters, digits, hyphens, or underscores starting with a letter.', true); return; }
+        if (pwMode === 'custom') {
+            if (pw1.length < 10 || pw1.length > 128) { showToast('Custom password must be 10–128 characters.', true); return; }
+            if (pw1 !== pw2) { showToast('Custom password and confirmation do not match.', true); return; }
+        }
+        const pathLabel = folder ? `/public/${folder}` : '/public';
+        const confirmRes = await showConfirmModal(`Create additional SFTP user "${handle}" for ${domain} (path: ${pathLabel})?`);
+        if (!confirmRes.ok) return;
+        const btn = event.target.querySelector('button[type="submit"]');
+        if (btn) btn.disabled = true;
+        try {
+            const payload = { handle, label, folder, password_mode: pwMode };
+            if (pwMode === 'custom') {
+                payload.sftp_password = pw1;
+                payload.sftp_password_confirm = pw2;
+            }
+            const res = await apiPost('sftp-user-add', domain, true, payload);
+            showToast(`Additional SFTP user created for ${domain}.`);
+            event.target.reset();
+            const wrap = qs('[data-sftp-add-pw-wrap]');
+            if (wrap) wrap.hidden = true;
+            const addPanel = qs('[data-sftp-add-panel]');
+            if (addPanel) addPanel.hidden = true;
+            if (res.credentials) showCredsModal(`Additional SFTP Credentials — ${domain}`, res.credentials);
+            await loadSftp();
+        } catch (error) { showToast(error.message, true); }
+        finally { if (btn) btn.disabled = false; }
+    });
+
     qs('[data-sftp-manage-close]')?.addEventListener('click', () => {
         const panel = qs('[data-sftp-manage]');
         if (panel) panel.hidden = true;
-        activeSftpDomain = '';
+        activeSftpTarget = '';
     });
     qs('[data-sftp-manage-connect]')?.addEventListener('click', () => {
-        const item = sftpCache.find((entry) => entry.domain === activeSftpDomain);
+        const item = getSftpItem(activeSftpTarget);
         if (item) openSftpConnectModal(item);
     });
     qsa('[data-sftp-manage-repair]').forEach((btn) => btn.addEventListener('click', () => {
-        if (activeSftpDomain) runSftpRepairPermissions(activeSftpDomain, btn);
+        const item = getSftpItem(activeSftpTarget);
+        if (item?.domain) runSftpRepairPermissions(item.domain, btn);
     }));
+    qs('[data-sftp-manage-remove]')?.addEventListener('click', (event) => {
+        const item = getSftpItem(activeSftpTarget);
+        if (item?.account_type === 'additional') removeSftpExtraUser(item.user, event.currentTarget);
+    });
 
     qs('[data-sftp-list]')?.addEventListener('click', async (event) => {
         const manageBtn = event.target.closest('button[data-sftp-manage-open]');
@@ -1083,33 +1261,38 @@
         }
         const connectBtn = event.target.closest('button[data-sftp-connect-open]');
         if (connectBtn) {
-            const item = sftpCache.find((entry) => entry.domain === connectBtn.dataset.sftpConnectOpen);
+            const item = getSftpItem(connectBtn.dataset.sftpConnectOpen);
             if (item) openSftpConnectModal(item);
             return;
         }
         const btn = event.target.closest('button[data-sftp-action]');
         if (!btn) return;
         const action = btn.dataset.sftpAction;
-        const domain = btn.dataset.sftpDomain;
+        const target = btn.dataset.sftpTarget;
         if (action === 'sftp-repair-permissions') {
-            await runSftpRepairPermissions(domain, btn);
+            await runSftpRepairPermissions(target, btn);
             return;
         }
-        const item = sftpCache.find((entry) => entry.domain === domain);
+        if (action === 'sftp-user-remove') {
+            await removeSftpExtraUser(target, btn);
+            return;
+        }
+        const item = getSftpItem(target);
+        const displayName = item?.user || target;
         const label = action === 'sftp-disable'
-            ? `Disable SFTP for ${domain}?`
+            ? `Disable SFTP for ${displayName}?`
             : action === 'sftp-enable'
                 ? (item?.auth_mode === 'key-only'
-                    ? `Enable SFTP for ${domain} in SSH Key Only mode?`
-                    : `Enable SFTP and generate a new password for ${domain}?`)
-                : `Reset SFTP password for ${domain}?`;
+                    ? `Enable SFTP for ${displayName} in SSH Key Only mode?`
+                    : `Enable SFTP and generate a new password for ${displayName}?`)
+                : `Reset SFTP password for ${displayName}?`;
         const confirmRes = await showConfirmModal(label);
         if (!confirmRes.ok) return;
         btn.disabled = true;
         try {
-            const res = await apiPost(action, domain, true);
+            const res = await apiPost(action, target, true);
             showToast('SFTP updated.');
-            if (res.credentials) showCredsModal(`SFTP Credentials — ${domain}`, res.credentials);
+            if (res.credentials) showCredsModal(`SFTP Credentials — ${displayName}`, res.credentials);
             await loadSftp();
         } catch (error) { showToast(error.message, true); }
         finally { btn.disabled = false; }
@@ -1117,35 +1300,73 @@
 
     qs('[data-sftp-auth-form]')?.addEventListener('submit', async (event) => {
         event.preventDefault();
-        if (!activeSftpDomain) return;
+        if (!activeSftpTarget) return;
+        const item = getSftpItem(activeSftpTarget);
         const mode = qs('[data-sftp-auth-mode]')?.value || 'password+key';
         const modeText = mode === 'key-only' ? 'SSH Key Only (disables password login)' : 'Password + SSH Key';
-        const confirmRes = await showConfirmModal(`Change SFTP authentication mode for ${activeSftpDomain} to ${modeText}?`);
+        const confirmRes = await showConfirmModal(`Change SFTP authentication mode for ${item?.user || activeSftpTarget} to ${modeText}?`);
         if (!confirmRes.ok) return;
         const btn = event.target.querySelector('button[type="submit"]');
         if (btn) btn.disabled = true;
         try {
-            await apiPost('sftp-auth-mode', activeSftpDomain, true, { mode });
+            await apiPost('sftp-auth-mode', activeSftpTarget, true, { mode });
             showToast(`Authentication mode updated to ${mode}.`);
             await loadSftp();
         } catch (error) { showToast(error.message, true); }
         finally { if (btn) btn.disabled = false; }
     });
 
+    qs('[data-sftp-password-form]')?.addEventListener('submit', async (event) => {
+        event.preventDefault();
+        if (!activeSftpTarget) return;
+        const item = getSftpItem(activeSftpTarget);
+        const pw1 = qs('[data-sftp-custom-pw]')?.value || '';
+        const pw2 = qs('[data-sftp-custom-pw-confirm]')?.value || '';
+        if (pw1.length < 10 || pw1.length > 128) { showToast('Custom password must be 10–128 characters.', true); return; }
+        if (pw1 !== pw2) { showToast('Password and confirmation do not match.', true); return; }
+        const confirmRes = await showConfirmModal(`Set custom SFTP password for ${item?.user || activeSftpTarget}?`);
+        if (!confirmRes.ok) return;
+        const btn = event.target.querySelector('button[type="submit"]');
+        if (btn) btn.disabled = true;
+        try {
+            await apiPost('sftp-password-set', activeSftpTarget, true, { sftp_password: pw1, sftp_password_confirm: pw2 });
+            showToast(`Custom SFTP password updated for ${item?.user || activeSftpTarget}.`);
+            event.target.reset();
+        } catch (error) { showToast(error.message, true); }
+        finally { if (btn) btn.disabled = false; }
+    });
+
+    qs('[data-sftp-random-pw]')?.addEventListener('click', async (event) => {
+        if (!activeSftpTarget) return;
+        const item = getSftpItem(activeSftpTarget);
+        const displayName = item?.user || activeSftpTarget;
+        const confirmRes = await showConfirmModal(`Generate a new random SFTP password for ${displayName}?`);
+        if (!confirmRes.ok) return;
+        const btn = event.currentTarget;
+        btn.disabled = true;
+        try {
+            const res = await apiPost('sftp-password', activeSftpTarget, true);
+            showToast('Random SFTP password generated.');
+            if (res.credentials) showCredsModal(`SFTP Credentials — ${displayName}`, res.credentials);
+        } catch (error) { showToast(error.message, true); }
+        finally { btn.disabled = false; }
+    });
+
     qs('[data-sftp-key-form]')?.addEventListener('submit', async (event) => {
         event.preventDefault();
-        if (!activeSftpDomain) return;
+        if (!activeSftpTarget) return;
+        const item = getSftpItem(activeSftpTarget);
         const labelInput = qs('[data-sftp-key-label]');
         const keyInput = qs('[data-sftp-key-value]');
         const label = (labelInput?.value || '').trim();
         const publicKey = (keyInput?.value || '').trim();
         if (!publicKey) { showToast('Paste an OpenSSH public key first.', true); keyInput?.focus(); return; }
-        const confirmRes = await showConfirmModal(`Add this SSH public key to SFTP account for ${activeSftpDomain}?`);
+        const confirmRes = await showConfirmModal(`Add this SSH public key to SFTP account ${item?.user || activeSftpTarget}?`);
         if (!confirmRes.ok) return;
         const btn = event.target.querySelector('button[type="submit"]');
         if (btn) btn.disabled = true;
         try {
-            await apiPost('sftp-key-add', activeSftpDomain, true, { label, public_key: publicKey });
+            await apiPost('sftp-key-add', activeSftpTarget, true, { label, public_key: publicKey });
             showToast('SSH public key added.');
             event.target.reset();
             await loadSftp();
@@ -1155,14 +1376,15 @@
 
     qs('[data-sftp-keys-list]')?.addEventListener('click', async (event) => {
         const btn = event.target.closest('button[data-sftp-key-remove]');
-        if (!btn || !activeSftpDomain) return;
+        if (!btn || !activeSftpTarget) return;
+        const item = getSftpItem(activeSftpTarget);
         const keyId = btn.dataset.sftpKeyRemove;
         const keyLabel = btn.dataset.sftpKeyLabel || keyId;
-        const confirmRes = await showConfirmModal(`Remove SSH key "${keyLabel}" (${keyId}) from ${activeSftpDomain}?`);
+        const confirmRes = await showConfirmModal(`Remove SSH key "${keyLabel}" (${keyId}) from ${item?.user || activeSftpTarget}?`);
         if (!confirmRes.ok) return;
         btn.disabled = true;
         try {
-            await apiPost('sftp-key-remove', activeSftpDomain, true, { key_id: keyId });
+            await apiPost('sftp-key-remove', activeSftpTarget, true, { key_id: keyId });
             showToast('SSH public key removed.');
             await loadSftp();
         } catch (error) { showToast(error.message, true); }

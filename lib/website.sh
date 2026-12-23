@@ -234,6 +234,9 @@ _website_remove_locked() {
   if declare -F cron_delete_website_jobs >/dev/null 2>&1; then
     cron_delete_website_jobs "$domain" || warn "Website removed, but associated Cron jobs could not be cleaned up."
   fi
+  if declare -F sftp_cleanup_website_extra_users >/dev/null 2>&1; then
+    sftp_cleanup_website_extra_users "$domain" || warn "Website removed, but some additional SFTP users could not be cleaned up."
+  fi
   sftp_apply_config "" "" "" "$domain" || warn "Website removed, but the SFTP SSH configuration could not be reloaded."
   rm -f -- "$(sftp_keys_file "$user")"
   remove_website_user "$user" || true

@@ -490,33 +490,51 @@ dashboard_databases() {
 
 dashboard_sftp() {
   require_root
-  local file domain user enabled auth_mode doc_root key_count keys_json first=1
+  local file extra_file domain user enabled auth_mode doc_root key_count keys_json extra_domain extra_user extra_enabled extra_auth extra_folder extra_label extra_path extra_key_count extra_keys_json first=1
   printf '{"status":"success","data":['
   shopt -s nullglob
   for file in "$STATE_DIR"/websites/*.conf; do
     domain=$(record_get "$file" DOMAIN || true)
     user=$(record_get "$file" USER || true)
     enabled=$(record_get "$file" SFTP_ENABLED || printf no)
-    auth_mode=$(sftp_get_auth_mode "$file")
+    auth_mode=$(sftp_get_auth_mode "$file" SFTP_AUTH_MODE)
     doc_root=$(record_get "$file" DOCUMENT_ROOT || printf '%s' "$WEB_ROOT/$domain/public")
     key_count=$(sftp_key_count "$user")
     keys_json=$(sftp_keys_json "$user")
     ((first)) || printf ','; first=0
-    printf '{"domain":%s,"user":%s,"enabled":%s,"auth_mode":%s,"root":%s,"path":"/public","document_root":%s,"port":%s,"key_count":%s,"keys":%s}' \
-      "$(dashboard_json_string "$domain")" "$(dashboard_json_string "$user")" "$(dashboard_json_string "$enabled")" \
-      "$(dashboard_json_string "$auth_mode")" "$(dashboard_json_string "$WEB_ROOT/$domain")" \
-      "$(dashboard_json_string "$doc_root")" "$(dashboard_json_number "$SSH_PORT")" \
-      "$(dashboard_json_number "$key_count")" "$keys_json"
+    printf '{"target":%s,"account_type":"primary","domain":%s,"user":%s,"label":"Primary Owner","enabled":%s,"auth_mode":%s,"root":%s,"folder":"","path":"/public","document_root":%s,"port":%s,"key_count":%s,"keys":%s}' \
+      "$(dashboard_json_string "$domain")" "$(dashboard_json_string "$domain")" "$(dashboard_json_string "$user")" \
+      "$(dashboard_json_string "$enabled")" "$(dashboard_json_string "$auth_mode")" \
+      "$(dashboard_json_string "$WEB_ROOT/$domain")" "$(dashboard_json_string "$doc_root")" \
+      "$(dashboard_json_number "$SSH_PORT")" "$(dashboard_json_number "$key_count")" "$keys_json"
+
+    for extra_file in "$(sftp_users_dir)"/*.conf; do
+      extra_domain=$(record_get "$extra_file" DOMAIN || true)
+      [[ "$extra_domain" == "$domain" ]] || continue
+      extra_user=$(record_get "$extra_file" USERNAME || true)
+      [[ -n "$extra_user" ]] || continue
+      extra_enabled=$(record_get "$extra_file" ENABLED || printf no)
+      extra_auth=$(sftp_get_auth_mode "$extra_file" AUTH_MODE)
+      extra_folder=$(record_get "$extra_file" FOLDER || printf '')
+      extra_label=$(record_get "$extra_file" LABEL || printf '%s' "$extra_user")
+      extra_path=$(sftp_start_path_for_folder "$extra_folder")
+      extra_key_count=$(sftp_key_count "$extra_user")
+      extra_keys_json=$(sftp_keys_json "$extra_user")
+      printf ',{"target":%s,"account_type":"additional","domain":%s,"user":%s,"label":%s,"enabled":%s,"auth_mode":%s,"root":%s,"folder":%s,"path":%s,"document_root":%s,"port":%s,"key_count":%s,"keys":%s}' \
+        "$(dashboard_json_string "$extra_user")" "$(dashboard_json_string "$domain")" "$(dashboard_json_string "$extra_user")" \
+        "$(dashboard_json_string "$extra_label")" "$(dashboard_json_string "$extra_enabled")" "$(dashboard_json_string "$extra_auth")" \
+        "$(dashboard_json_string "$WEB_ROOT/$domain")" "$(dashboard_json_string "$extra_folder")" "$(dashboard_json_string "$extra_path")" \
+        "$(dashboard_json_string "$doc_root")" "$(dashboard_json_number "$SSH_PORT")" \
+        "$(dashboard_json_number "$extra_key_count")" "$extra_keys_json"
+    done
   done
   shopt -u nullglob
   printf ']}\n'
 }
 
 dashboard_sftp_key_add_from_stdin() {
-  local domain=${1:-} label=${2:-} tmpfile size rc=0
-  domain=${domain,,}
-  validate_site_name "$domain" || die 'Invalid domain or IP address.' "$EXIT_VALIDATION"
-  website_exists "$domain" || die 'Website not found.' "$EXIT_VALIDATION"
+  local target=${1:-} label=${2:-} tmpfile size rc=0
+  sftp_resolve_target "$target"
   tmpfile=$(mktemp "$STATE_DIR/.sftp-key-XXXXXX")
   chmod 0600 "$tmpfile"
   head -c 8193 > "$tmpfile"
@@ -530,11 +548,57 @@ dashboard_sftp_key_add_from_stdin() {
     die 'SSH public key exceeds the 8 KB limit.' "$EXIT_VALIDATION"
   fi
   if [[ -n "$label" ]]; then
-    if job_run_in_root_namespace sftp key add "$domain" --label "$label" --key-file "$tmpfile"; then rc=0; else rc=$?; fi
+    if job_run_in_root_namespace sftp key add "$target" --label "$label" --key-file "$tmpfile"; then rc=0; else rc=$?; fi
   else
-    if job_run_in_root_namespace sftp key add "$domain" --key-file "$tmpfile"; then rc=0; else rc=$?; fi
+    if job_run_in_root_namespace sftp key add "$target" --key-file "$tmpfile"; then rc=0; else rc=$?; fi
   fi
   rm -f -- "$tmpfile"
+  return "$rc"
+}
+
+dashboard_sftp_password_set_from_stdin() {
+  local target=${1:-} tmpfile size rc=0
+  sftp_resolve_target "$target"
+  tmpfile=$(mktemp "$STATE_DIR/.sftp-pw-XXXXXX")
+  chmod 0600 "$tmpfile"
+  head -c 257 > "$tmpfile"
+  size=$(stat -c %s -- "$tmpfile" 2>/dev/null || printf 0)
+  if ((size == 0)); then
+    rm -f -- "$tmpfile"
+    die 'Custom password cannot be empty.' "$EXIT_VALIDATION"
+  fi
+  if ((size > 256)); then
+    rm -f -- "$tmpfile"
+    die 'Custom password is too long.' "$EXIT_VALIDATION"
+  fi
+  if job_run_in_root_namespace sftp password "$target" --password-file "$tmpfile"; then rc=0; else rc=$?; fi
+  rm -f -- "$tmpfile"
+  return "$rc"
+}
+
+dashboard_sftp_user_add_from_stdin() {
+  local domain=${1:-} handle=${2:-} label=${3:-} folder=${4:-} pw_mode=${5:-auto} tmpfile='' size rc=0
+  domain=${domain,,}
+  handle=${handle,,}
+  validate_site_name "$domain" || die 'Invalid domain or IP address.' "$EXIT_VALIDATION"
+  website_exists "$domain" || die 'Website not found.' "$EXIT_VALIDATION"
+  [[ "$pw_mode" == auto || "$pw_mode" == custom ]] || die 'Invalid password mode.' "$EXIT_VALIDATION"
+  local -a args=(sftp user add "$domain" "$handle")
+  [[ -n "$label" ]] && args+=(--label "$label")
+  [[ -n "$folder" ]] && args+=(--folder "$folder")
+  if [[ "$pw_mode" == custom ]]; then
+    tmpfile=$(mktemp "$STATE_DIR/.sftp-pw-XXXXXX")
+    chmod 0600 "$tmpfile"
+    head -c 257 > "$tmpfile"
+    size=$(stat -c %s -- "$tmpfile" 2>/dev/null || printf 0)
+    if ((size == 0 || size > 256)); then
+      rm -f -- "$tmpfile"
+      die 'Custom password must be 10-128 characters.' "$EXIT_VALIDATION"
+    fi
+    args+=(--password-file "$tmpfile")
+  fi
+  if job_run_in_root_namespace "${args[@]}"; then rc=0; else rc=$?; fi
+  [[ -n "$tmpfile" ]] && rm -f -- "$tmpfile"
   return "$rc"
 }
 
@@ -1012,15 +1076,24 @@ dashboard_action() {
       ;;
     database-create) (($# == 1)) || die 'database-create requires one database name.' "$EXIT_INVALID_ARGUMENT"; database_create "$1" ;;
     database-remove) (($# == 1)) || die 'database-remove requires one database name.' "$EXIT_INVALID_ARGUMENT"; database_remove "$1" ;;
-    sftp-enable) (($# == 1)) || die 'sftp-enable requires one domain.' "$EXIT_INVALID_ARGUMENT"; job_run_in_root_namespace sftp enable "$1" ;;
-    sftp-disable) (($# == 1)) || die 'sftp-disable requires one domain.' "$EXIT_INVALID_ARGUMENT"; job_run_in_root_namespace sftp disable "$1" ;;
-    sftp-password) (($# == 1)) || die 'sftp-password requires one domain.' "$EXIT_INVALID_ARGUMENT"; job_run_in_root_namespace sftp password "$1" ;;
-    sftp-auth-mode) (($# == 2)) || die 'sftp-auth-mode requires DOMAIN MODE.' "$EXIT_INVALID_ARGUMENT"; job_run_in_root_namespace sftp auth-mode "$1" "$2" ;;
+    sftp-enable) (($# == 1)) || die 'sftp-enable requires one target.' "$EXIT_INVALID_ARGUMENT"; job_run_in_root_namespace sftp enable "$1" ;;
+    sftp-disable) (($# == 1)) || die 'sftp-disable requires one target.' "$EXIT_INVALID_ARGUMENT"; job_run_in_root_namespace sftp disable "$1" ;;
+    sftp-password) (($# == 1)) || die 'sftp-password requires one target.' "$EXIT_INVALID_ARGUMENT"; job_run_in_root_namespace sftp password "$1" ;;
+    sftp-password-set)
+      [[ "$#" -eq 2 && "${2:-}" == --password-stdin ]] || die 'sftp-password-set requires TARGET --password-stdin.' "$EXIT_INVALID_ARGUMENT"
+      dashboard_sftp_password_set_from_stdin "$1"
+      ;;
+    sftp-auth-mode) (($# == 2)) || die 'sftp-auth-mode requires TARGET MODE.' "$EXIT_INVALID_ARGUMENT"; job_run_in_root_namespace sftp auth-mode "$1" "$2" ;;
     sftp-key-add)
-      [[ "$#" -eq 3 && "${3:-}" == --key-stdin ]] || die 'sftp-key-add requires DOMAIN LABEL --key-stdin.' "$EXIT_INVALID_ARGUMENT"
+      [[ "$#" -eq 3 && "${3:-}" == --key-stdin ]] || die 'sftp-key-add requires TARGET LABEL --key-stdin.' "$EXIT_INVALID_ARGUMENT"
       dashboard_sftp_key_add_from_stdin "$1" "$2"
       ;;
-    sftp-key-remove) (($# == 2)) || die 'sftp-key-remove requires DOMAIN KEY_ID.' "$EXIT_INVALID_ARGUMENT"; job_run_in_root_namespace sftp key remove "$1" "$2" ;;
+    sftp-key-remove) (($# == 2)) || die 'sftp-key-remove requires TARGET KEY_ID.' "$EXIT_INVALID_ARGUMENT"; job_run_in_root_namespace sftp key remove "$1" "$2" ;;
+    sftp-user-add)
+      (($# == 5)) || die 'sftp-user-add requires DOMAIN HANDLE LABEL FOLDER PASSWORD_MODE.' "$EXIT_INVALID_ARGUMENT"
+      dashboard_sftp_user_add_from_stdin "$1" "$2" "$3" "$4" "$5"
+      ;;
+    sftp-user-remove) (($# == 1)) || die 'sftp-user-remove requires one username.' "$EXIT_INVALID_ARGUMENT"; job_run_in_root_namespace sftp user remove "$1" ;;
     sftp-repair-permissions) (($# == 1)) || die 'sftp-repair-permissions requires one domain.' "$EXIT_INVALID_ARGUMENT"; job_run_in_root_namespace sftp repair-permissions "$1" ;;
     update-check) (($# == 0)) || die 'update-check accepts no arguments.' "$EXIT_INVALID_ARGUMENT"; rm -f -- "$DASHBOARD_STATE_DIR/.snapshot-cache"; update_check ;;
     update-security) (($# == 0)) || die 'update-security accepts no arguments.' "$EXIT_INVALID_ARGUMENT"; job_enqueue update-security ;;

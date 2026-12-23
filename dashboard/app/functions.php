@@ -21,6 +21,22 @@ function dashboard_valid_site_name(string $value): bool
     return dashboard_valid_domain($site);
 }
 
+function dashboard_valid_sftp_extra_username(string $value): bool
+{
+    $u = strtolower($value);
+    return strlen($u) <= 32 && preg_match('/^sftp_[a-z][a-z0-9_-]{1,25}$/', $u) === 1;
+}
+
+function dashboard_valid_sftp_target(string $value): bool
+{
+    return dashboard_valid_site_name($value) || dashboard_valid_sftp_extra_username($value);
+}
+
+function dashboard_valid_sftp_password(string $value): bool
+{
+    return strlen($value) >= 10 && strlen($value) <= 128 && preg_match('/[\x00-\x1f\x7f]/', $value) !== 1;
+}
+
 function dashboard_valid_web_folder(string $folder): bool
 {
     if ($folder === '' || $folder === '.') {
@@ -128,9 +144,12 @@ function dashboard_command(string $operation, array $arguments = [], bool $assum
             'sftp-enable' => [1, 1],
             'sftp-disable' => [1, 1],
             'sftp-password' => [1, 1],
+            'sftp-password-set' => [2, 2],
             'sftp-auth-mode' => [2, 2],
             'sftp-key-add' => [3, 3],
             'sftp-key-remove' => [2, 2],
+            'sftp-user-add' => [5, 5],
+            'sftp-user-remove' => [1, 1],
             'sftp-repair-permissions' => [1, 1],
             'update-check' => [0, 0],
             'update-security' => [0, 0],
@@ -155,10 +174,46 @@ function dashboard_command(string $operation, array $arguments = [], bool $assum
         if (!array_key_exists($action, $allowed) || $arg_count < $allowed[$action][0] || $arg_count > $allowed[$action][1]) {
             throw new RuntimeException('Invalid dashboard action.');
         }
-        if (in_array($action, ['website-add', 'website-root', 'website-remove', 'website-php-set', 'website-php-config', 'website-csp-set', 'website-nginx-set', 'website-access-set', 'sftp-enable', 'sftp-disable', 'sftp-password', 'sftp-auth-mode', 'sftp-key-add', 'sftp-key-remove', 'sftp-repair-permissions'], true)) {
+        if (in_array($action, ['website-add', 'website-root', 'website-remove', 'website-php-set', 'website-php-config', 'website-csp-set', 'website-nginx-set', 'website-access-set', 'sftp-repair-permissions', 'sftp-user-add'], true)) {
             if (!dashboard_valid_site_name((string) $arguments[1])) {
                 throw new RuntimeException('Invalid domain or IP address.');
             }
+        }
+        if (in_array($action, ['sftp-enable', 'sftp-disable', 'sftp-password', 'sftp-password-set', 'sftp-auth-mode', 'sftp-key-add', 'sftp-key-remove'], true)) {
+            if (!dashboard_valid_sftp_target((string) $arguments[1])) {
+                throw new RuntimeException('Invalid SFTP website or username target.');
+            }
+        }
+        if ($action === 'sftp-password-set') {
+            $pwflag = (string) ($arguments[2] ?? '');
+            $pwraw = str_replace("\r", '', (string) ($stdin_input ?? ''));
+            if ($pwflag !== '--password-stdin' || !dashboard_valid_sftp_password($pwraw)) {
+                throw new RuntimeException('Custom password must be 10-128 printable characters without control characters.');
+            }
+        }
+        if ($action === 'sftp-user-add') {
+            $handle = strtolower((string) ($arguments[2] ?? ''));
+            $ulabel = (string) ($arguments[3] ?? '');
+            $ufolder = trim((string) ($arguments[4] ?? ''), '/');
+            $pwmode = (string) ($arguments[5] ?? '');
+            if (!preg_match('/^[a-z][a-z0-9_-]{1,17}$/', $handle)) {
+                throw new RuntimeException('Username handle must be 2-18 lowercase letters, digits, hyphens, or underscores starting with a letter.');
+            }
+            if (strlen($ulabel) > 64 || preg_match('/[\x00-\x1f\x7f]/', $ulabel)) {
+                throw new RuntimeException('Label must be 64 characters or fewer without control characters.');
+            }
+            if (!dashboard_valid_web_folder($ufolder)) {
+                throw new RuntimeException('Invalid subfolder path under /public.');
+            }
+            if (!in_array($pwmode, ['auto', 'custom'], true)) {
+                throw new RuntimeException('Password mode must be auto or custom.');
+            }
+            if ($pwmode === 'custom' && !dashboard_valid_sftp_password(str_replace("\r", '', (string) ($stdin_input ?? '')))) {
+                throw new RuntimeException('Custom password must be 10-128 printable characters without control characters.');
+            }
+        }
+        if ($action === 'sftp-user-remove' && !dashboard_valid_sftp_extra_username((string) ($arguments[1] ?? ''))) {
+            throw new RuntimeException('Invalid additional SFTP username.');
         }
         if ($action === 'sftp-auth-mode' && !in_array((string) $arguments[2], ['password+key', 'key-only'], true)) {
             throw new RuntimeException('SFTP auth mode must be password+key or key-only.');
@@ -451,7 +506,7 @@ function dashboard_command(string $operation, array $arguments = [], bool $assum
     stream_set_blocking($pipes[2], false);
     $stdout = '';
     $stderr = '';
-    $timeout_seconds = ($operation === 'action' && in_array($arguments[0] ?? '', ['update-check', 'cron-run', 'website-add', 'website-remove', 'sftp-repair-permissions'], true)) ? 120 : 30;
+    $timeout_seconds = ($operation === 'action' && in_array($arguments[0] ?? '', ['update-check', 'cron-run', 'website-add', 'website-remove', 'sftp-repair-permissions', 'sftp-user-add', 'sftp-user-remove'], true)) ? 120 : 30;
     $deadline = microtime(true) + $timeout_seconds;
     $timed_out = false;
     $open_pipes = [1 => $pipes[1], 2 => $pipes[2]];

@@ -79,7 +79,7 @@ load_config() {
 }
 
 init_runtime() {
-  mkdir -p -- "$STATE_DIR/websites" "$STATE_DIR/databases" "$STATE_DIR/locks" "$LOG_DIR" "$BACKUP_DIR"
+  mkdir -p -- "$STATE_DIR/websites" "$STATE_DIR/databases" "$STATE_DIR/sftp-users" "$STATE_DIR/locks" "$LOG_DIR" "$BACKUP_DIR"
   if [[ -d "$STATE_DIR/dashboard" ]]; then chmod 0751 "$STATE_DIR" 2>/dev/null || true; else chmod 0750 "$STATE_DIR" 2>/dev/null || true; fi
   chmod 0750 "$LOG_DIR" "$BACKUP_DIR" 2>/dev/null || true
   touch "$SERVERCTL_LOG_FILE" "$AUDIT_LOG"

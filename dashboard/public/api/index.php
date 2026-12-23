@@ -114,8 +114,9 @@ $requires_confirmation = in_array($action, [
     'website-add', 'website-root', 'website-remove', 'website-php-set', 'website-php-config', 'website-csp-set', 'website-nginx-set', 'website-access-set',
     'php-fpm-reload', 'php-fpm-restart',
     'ssl-enable', 'database-create', 'database-remove',
-    'sftp-enable', 'sftp-disable', 'sftp-password',
-    'sftp-auth-mode', 'sftp-key-add', 'sftp-key-remove', 'sftp-repair-permissions',
+    'sftp-enable', 'sftp-disable', 'sftp-password', 'sftp-password-set',
+    'sftp-auth-mode', 'sftp-key-add', 'sftp-key-remove',
+    'sftp-user-add', 'sftp-user-remove', 'sftp-repair-permissions',
     'update-check', 'update-security', 'update-all', 'update-serverctl',
     'password-change', 'totp-add', 'totp-enable', 'totp-remove', 'totp-disable', 'dashboard-config-set', 'serverctl-config-set',
     'bot-protection-set', 'cron-add-website', 'cron-edit-website', 'cron-enable', 'cron-disable', 'cron-run', 'cron-delete',
@@ -161,6 +162,10 @@ $block_content = str_replace("\r\n", "\n", (string) ($_POST['content'] ?? ''));
 $label_param = trim((string) ($_POST['label'] ?? ''));
 $public_key_param = trim(str_replace("\r\n", "\n", (string) ($_POST['public_key'] ?? '')));
 $key_id_param = trim((string) ($_POST['key_id'] ?? ''));
+$handle_param = strtolower(trim((string) ($_POST['handle'] ?? '')));
+$password_mode_param = trim((string) ($_POST['password_mode'] ?? 'auto'));
+$sftp_password_param = (string) ($_POST['sftp_password'] ?? '');
+$sftp_password_confirm = (string) ($_POST['sftp_password_confirm'] ?? '');
 
 $stdin_input = null;
 $cli_action = $action;
@@ -223,9 +228,12 @@ try {
             'nginx-block-test' => ['nginx-block-test', $block_type, $block_type === 'main' ? 'nginx.conf' : $block_name, '--content-stdin'],
             'nginx-block-save' => ['nginx-block-save', $block_type, $block_type === 'main' ? 'nginx.conf' : $block_name, '--content-stdin'],
             'firewall-add' => ['firewall-add', $port_param, $protocol_param, $source_param === '' ? 'any' : $source_param],
+            'sftp-password-set' => ['sftp-password-set', $target, '--password-stdin'],
             'sftp-auth-mode' => ['sftp-auth-mode', $target, $mode_param],
             'sftp-key-add' => ['sftp-key-add', $target, $label_param, '--key-stdin'],
             'sftp-key-remove' => ['sftp-key-remove', $target, $key_id_param],
+            'sftp-user-add' => ['sftp-user-add', $target, $handle_param, $label_param, trim($folder, '/'), $password_mode_param],
+            'sftp-user-remove' => ['sftp-user-remove', $target],
             'sftp-repair-permissions' => ['sftp-repair-permissions', $target],
             'dashboard-config-set' => ['dashboard-config-set', $key_param, $value_param],
             'serverctl-config-set' => ['serverctl-config-set', $key_param, $value_param],
@@ -247,6 +255,14 @@ try {
             $audit_target = $key_param . '=' . $value_param;
         } elseif ($action === 'firewall-add') {
             $audit_target = $port_param . '/' . $protocol_param . '@' . ($source_param === '' ? 'any' : $source_param);
+        } elseif ($action === 'sftp-password-set') {
+            if (!dashboard_valid_sftp_password($sftp_password_param)) {
+                throw new RuntimeException('Custom password must be 10-128 printable characters without control characters.');
+            }
+            if (!hash_equals($sftp_password_param, $sftp_password_confirm)) {
+                throw new RuntimeException('Password and confirmation do not match.');
+            }
+            $stdin_input = $sftp_password_param;
         } elseif ($action === 'sftp-auth-mode') {
             $audit_target = $target . ':' . $mode_param;
         } elseif ($action === 'sftp-key-add') {
@@ -254,6 +270,17 @@ try {
             $audit_target = $target . ($label_param !== '' ? ':' . $label_param : '');
         } elseif ($action === 'sftp-key-remove') {
             $audit_target = $target . ':' . $key_id_param;
+        } elseif ($action === 'sftp-user-add') {
+            if ($password_mode_param === 'custom') {
+                if (!dashboard_valid_sftp_password($sftp_password_param)) {
+                    throw new RuntimeException('Custom password must be 10-128 printable characters without control characters.');
+                }
+                if (!hash_equals($sftp_password_param, $sftp_password_confirm)) {
+                    throw new RuntimeException('Password and confirmation do not match.');
+                }
+                $stdin_input = $sftp_password_param;
+            }
+            $audit_target = $target . ':' . $handle_param;
         }
     }
 
@@ -274,14 +301,14 @@ try {
         $response['job_id'] = $m[1];
         $response['message'] = 'Background job started.';
     }
-    if (in_array($action, ['website-add', 'database-create', 'sftp-enable', 'sftp-password'], true)) {
+    if (in_array($action, ['website-add', 'database-create', 'sftp-enable', 'sftp-password', 'sftp-user-add'], true)) {
         $creds = [];
         foreach (preg_split('/\r?\n/', $stdout) ?: [] as $line) {
             if (preg_match('/^(Database|SFTP User|User|Password|Auth Mode|Host|Port|Path):\s*(.+)$/', trim($line), $cm)) {
                 $creds[$cm[1]] = trim($cm[2]);
             }
         }
-        if ($creds !== []) {
+        if ($creds !== [] && ($action !== 'sftp-user-add' || isset($creds['Password']))) {
             $response['credentials'] = $creds;
         }
     }

@@ -57,9 +57,10 @@ Commands:
   database create NAME [--yes]
   database remove NAME [--yes] [--no-backup]
   database health [NAME]
-  sftp list|password DOMAIN|enable DOMAIN|disable DOMAIN
-  sftp auth-mode DOMAIN <password+key|key-only>
-  sftp key list DOMAIN|add DOMAIN [--label LABEL] [--stdin|PUBLIC_KEY]|remove DOMAIN KEY_ID
+  sftp list|password TARGET [--stdin]|enable TARGET|disable TARGET
+  sftp auth-mode TARGET <password+key|key-only>
+  sftp key list TARGET|add TARGET [--label LABEL] [--stdin|PUBLIC_KEY]|remove TARGET KEY_ID
+  sftp user list [DOMAIN]|add DOMAIN HANDLE [--label LABEL] [--folder FOLDER] [--password-stdin]|remove USERNAME
   sftp repair-permissions DOMAIN
   backup create [--all|--website DOMAIN|--database NAME]
   backup list
