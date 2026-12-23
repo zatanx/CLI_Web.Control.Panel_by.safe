@@ -82,7 +82,7 @@ function dashboard_valid_nginx_target(string $type, string $name): bool
 
 function dashboard_command(string $operation, array $arguments = [], bool $assume_yes = false, ?string $stdin_input = null): array
 {
-    $read_operations = ['snapshot', 'websites', 'databases', 'sftp', 'firewall', 'nginx-global', 'nginx-files', 'backups', 'cron', 'cron-status', 'jobs'];
+    $read_operations = ['snapshot', 'websites', 'databases', 'sftp', 'vpn', 'firewall', 'nginx-global', 'nginx-files', 'backups', 'cron', 'cron-status', 'jobs'];
     if (!in_array($operation, $read_operations, true) && !in_array($operation, ['extensions', 'logs', 'cron-logs', 'job-log', 'nginx-block-read', 'action'], true)) {
         throw new RuntimeException('Dashboard operation is not allowed.');
     }
@@ -131,6 +131,21 @@ function dashboard_command(string $operation, array $arguments = [], bool $assum
             'firewall-reload' => [0, 0],
             'firewall-add' => [3, 3],
             'firewall-remove' => [1, 1],
+            'vpn-install' => [1, 1],
+            'vpn-wg-save' => [2, 2],
+            'vpn-wg-up' => [1, 1],
+            'vpn-wg-down' => [1, 1],
+            'vpn-wg-autostart' => [2, 2],
+            'vpn-wg-delete' => [1, 1],
+            'vpn-ts-up' => [3, 3],
+            'vpn-ts-down' => [0, 0],
+            'vpn-ts-logout' => [0, 0],
+            'vpn-ovpn-save' => [4, 4],
+            'vpn-ovpn-up' => [1, 1],
+            'vpn-ovpn-down' => [1, 1],
+            'vpn-ovpn-autostart' => [2, 2],
+            'vpn-ovpn-delete' => [1, 1],
+            'vpn-test' => [2, 2],
             'backup-all' => [0, 0],
             'backup-delete' => [1, 1],
             'backup-restore' => [1, 1],
@@ -384,6 +399,68 @@ function dashboard_command(string $operation, array $arguments = [], bool $assum
         }
         if ($action === 'firewall-remove' && !preg_match('/^[1-9][0-9]{0,4}$/', (string) $arguments[1])) {
             throw new RuntimeException('Invalid firewall rule number.');
+        }
+        if ($action === 'vpn-install' && !in_array((string) $arguments[1], ['wireguard', 'tailscale', 'openvpn'], true)) {
+            throw new RuntimeException('VPN provider must be wireguard, tailscale, or openvpn.');
+        }
+        if (in_array($action, ['vpn-wg-save', 'vpn-wg-up', 'vpn-wg-down', 'vpn-wg-autostart', 'vpn-wg-delete'], true)) {
+            if (!preg_match('/^[a-z0-9][a-z0-9_-]{0,10}$/', strtolower((string) $arguments[1]))) {
+                throw new RuntimeException('WireGuard profile name must be 1-11 lowercase letters, digits, hyphens, or underscores.');
+            }
+        }
+        if ($action === 'vpn-wg-save') {
+            $wg_cfg = (string) ($stdin_input ?? '');
+            if ((string) $arguments[2] !== '--config-stdin' || trim($wg_cfg) === '' || strlen($wg_cfg) > 65536 || str_contains($wg_cfg, "\0")) {
+                throw new RuntimeException('WireGuard config must be non-empty text under 64 KB.');
+            }
+        }
+        if (in_array($action, ['vpn-wg-autostart', 'vpn-ovpn-autostart'], true) && !in_array((string) $arguments[2], ['on', 'off'], true)) {
+            throw new RuntimeException('Autostart mode must be on or off.');
+        }
+        if ($action === 'vpn-ts-up') {
+            $ts_host = strtolower((string) ($arguments[1] ?? ''));
+            $ts_routes = (string) ($arguments[2] ?? '');
+            $ts_flag = (string) ($arguments[3] ?? '');
+            $ts_key = trim(str_replace("\r", '', (string) ($stdin_input ?? '')));
+            if ($ts_flag !== '--auth-key-stdin' || !in_array($ts_routes, ['yes', 'no'], true)) {
+                throw new RuntimeException('Invalid Tailscale connection parameters.');
+            }
+            if ($ts_host !== '' && !preg_match('/^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/', $ts_host)) {
+                throw new RuntimeException('Invalid Tailscale hostname.');
+            }
+            if ($ts_key !== '' && !preg_match('/^tskey-[A-Za-z0-9_-]{12,160}$/', $ts_key)) {
+                throw new RuntimeException('Invalid Tailscale auth key format (expected tskey-auth-...).');
+            }
+        }
+        if (in_array($action, ['vpn-ovpn-save', 'vpn-ovpn-up', 'vpn-ovpn-down', 'vpn-ovpn-autostart', 'vpn-ovpn-delete'], true)) {
+            if (!preg_match('/^[a-z0-9][a-z0-9_-]{0,20}$/', strtolower((string) $arguments[1]))) {
+                throw new RuntimeException('OpenVPN profile name must be 1-21 lowercase letters, digits, hyphens, or underscores.');
+            }
+        }
+        if ($action === 'vpn-ovpn-save') {
+            $routes_csv = trim((string) ($arguments[2] ?? ''));
+            $has_auth = (string) ($arguments[3] ?? '');
+            $ovpn_flag = (string) ($arguments[4] ?? '');
+            $payload = (string) ($stdin_input ?? '');
+            if ($ovpn_flag !== '--payload-stdin' || !in_array($has_auth, ['yes', 'no'], true)) {
+                throw new RuntimeException('Invalid OpenVPN profile request.');
+            }
+            if ($routes_csv === '' || strlen($routes_csv) > 512 || preg_match('/[\r\n]/', $routes_csv)) {
+                throw new RuntimeException('Specify at least one split-tunnel IPv4 CIDR/IP (e.g. 192.168.1.0/24).');
+            }
+            if (trim($payload) === '' || strlen($payload) > 132000 || str_contains($payload, "\0")) {
+                throw new RuntimeException('OpenVPN config must be non-empty text under 128 KB.');
+            }
+        }
+        if ($action === 'vpn-test') {
+            $thost = (string) ($arguments[1] ?? '');
+            $tport = (string) ($arguments[2] ?? '');
+            if (!dashboard_valid_site_name($thost) && filter_var($thost, FILTER_VALIDATE_IP) === false) {
+                throw new RuntimeException('Invalid target host or IP address.');
+            }
+            if (!preg_match('/^[0-9]{1,5}$/', $tport) || (int) $tport < 1 || (int) $tport > 65535) {
+                throw new RuntimeException('Invalid TCP port (1-65535).');
+            }
         }
         if ($action === 'backup-delete' && !preg_match('/^serverctl-[A-Za-z0-9_.-]+\.tar\.gz(?:\.gpg)?$/', (string) $arguments[1])) {
             throw new RuntimeException('Invalid backup name.');

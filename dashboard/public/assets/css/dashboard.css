@@ -141,6 +141,8 @@ input:focus, select:focus, textarea:focus { border-color: var(--blue); box-shado
 .ext-toolbar label { flex: 1 1 180px; min-width: 160px; }
 .ext-summary-chip { padding-bottom: 10px; }
 .ext-desc-cell { white-space: normal; min-width: 220px; max-width: 380px; color: var(--muted); }
+.vpn-summary-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+.vpn-tabs { display: flex; flex-wrap: wrap; gap: 8px; margin: 16px 0; }
 .button:disabled { opacity: .55; cursor: not-allowed; transform: none; }
 .confirm-modal h2 { margin-bottom: 10px; }
 .confirm-modal-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 24px; }

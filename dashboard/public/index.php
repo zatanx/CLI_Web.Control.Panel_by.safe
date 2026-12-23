@@ -17,7 +17,7 @@ $read_only = dashboard_config('DASHBOARD_READ_ONLY', '0') === '1';
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <title>Web Server Manager</title>
     <link rel="icon" type="image/svg+xml" href="assets/favicon.svg">
-    <link rel="stylesheet" href="assets/css/dashboard.css?v=5">
+    <link rel="stylesheet" href="assets/css/dashboard.css?v=6">
 </head>
 <body data-api-url="api/index.php" data-csrf-token="<?= h($csrf) ?>" data-read-only="<?= $read_only ? '1' : '0' ?>">
 <div class="app-shell">
@@ -39,6 +39,7 @@ $read_only = dashboard_config('DASHBOARD_READ_ONLY', '0') === '1';
             <a class="nav-item" href="#ssl" data-section="ssl"><span class="nav-icon">◇</span>SSL Certificates</a>
             <p class="nav-label">Administration</p>
             <a class="nav-item" href="#firewall" data-section="firewall"><span class="nav-icon">⚿</span>Firewall</a>
+            <a class="nav-item" href="#vpn" data-section="vpn"><span class="nav-icon">⛨</span>VPN</a>
             <a class="nav-item" href="#bot-protection" data-section="bot-protection"><span class="nav-icon">B</span>Bot Protection</a>
             <a class="nav-item" href="#logs" data-section="logs"><span class="nav-icon">▤</span>Logs</a>
             <a class="nav-item" href="#cron" data-section="cron"><span class="nav-icon">◷</span>Cron Jobs</a>
@@ -543,6 +544,161 @@ $read_only = dashboard_config('DASHBOARD_READ_ONLY', '0') === '1';
                 </div>
             </section>
 
+            <section class="dashboard-section" data-panel="vpn">
+                <div class="section-heading">
+                    <div>
+                        <h2>VPN Clients</h2>
+                        <p class="muted">Securely connect to private office databases (MSSQL, PostgreSQL) and file servers without opening router ports. Split-tunnel protection blocks default-route hijacking.</p>
+                    </div>
+                    <button class="button button-ghost" type="button" data-vpn-refresh>Refresh</button>
+                </div>
+
+                <div class="status-grid vpn-summary-grid">
+                    <article class="status-card summary-card">
+                        <div class="card-top"><span>WireGuard Client</span><span class="badge" data-vpn-badge="wireguard">—</span></div>
+                        <strong data-vpn-stat="wireguard">0 active</strong>
+                        <small>Kernel-level split-tunnel VPN</small>
+                        <div class="button-row" data-vpn-install-wrap="wireguard" hidden>
+                            <button class="button button-primary button-small" type="button" data-vpn-install="wireguard">Install WireGuard</button>
+                        </div>
+                    </article>
+                    <article class="status-card summary-card">
+                        <div class="card-top"><span>Tailscale</span><span class="badge" data-vpn-badge="tailscale">—</span></div>
+                        <strong data-vpn-stat="tailscale">Not installed</strong>
+                        <small data-vpn-ts-ip-mini>Zero-config WireGuard mesh VPN</small>
+                        <div class="button-row" data-vpn-install-wrap="tailscale" hidden>
+                            <button class="button button-primary button-small" type="button" data-vpn-install="tailscale">Install Tailscale</button>
+                        </div>
+                    </article>
+                    <article class="status-card summary-card">
+                        <div class="card-top"><span>OpenVPN Client</span><span class="badge" data-vpn-badge="openvpn">—</span></div>
+                        <strong data-vpn-stat="openvpn">0 active</strong>
+                        <small>Managed split-tunnel <code>.ovpn</code> client</small>
+                        <div class="button-row" data-vpn-install-wrap="openvpn" hidden>
+                            <button class="button button-primary button-small" type="button" data-vpn-install="openvpn">Install OpenVPN</button>
+                        </div>
+                    </article>
+                </div>
+
+                <div class="vpn-tabs" role="tablist">
+                    <button class="button button-primary" type="button" data-vpn-tab="wireguard">WireGuard Client</button>
+                    <button class="button button-ghost" type="button" data-vpn-tab="tailscale">Tailscale</button>
+                    <button class="button button-ghost" type="button" data-vpn-tab="openvpn">OpenVPN Client</button>
+                </div>
+
+                <div data-vpn-tab-panel="wireguard">
+                    <div class="two-column">
+                        <section class="panel">
+                            <div class="panel-heading"><div><h3>WireGuard Profiles</h3><p class="muted">Managed under <code>/etc/wireguard/wg-*.conf</code> (systemd <code>wg-quick@</code>).</p></div></div>
+                            <div class="table-wrap"><table><thead><tr><th>Interface</th><th>Status</th><th>Boot</th><th>Address</th><th>Endpoint</th><th>Allowed IPs</th><th>Handshake / Transfer</th><th>Actions</th></tr></thead><tbody data-vpn-wg-list><tr><td colspan="8" class="empty-state">Loading…</td></tr></tbody></table></div>
+                        </section>
+                        <section class="panel">
+                            <h3>Add / Update WireGuard Profile</h3>
+                            <p class="muted">Split-tunnel enforced: <code>AllowedIPs</code> must specify only your private/office subnets (never <code>0.0.0.0/0</code>). Hook directives (<code>PreUp/PostUp</code>) are blocked.</p>
+                            <form class="stack-form section-spacer-sm" data-vpn-wg-form>
+                                <label>Profile name (1–11 chars: a-z, 0-9, _, -)
+                                    <input type="text" data-vpn-wg-name maxlength="11" pattern="[a-zA-Z0-9][a-zA-Z0-9_-]{0,10}" required placeholder="office (creates wg-office)">
+                                </label>
+                                <label>WireGuard Config (<code>.conf</code>)
+                                    <textarea class="sftp-key-input" data-vpn-wg-config rows="10" required placeholder="[Interface]&#10;PrivateKey = ...&#10;Address = 10.10.0.2/32&#10;&#10;[Peer]&#10;PublicKey = ...&#10;Endpoint = office.example.com:51820&#10;AllowedIPs = 10.10.0.0/24, 192.168.1.50/32&#10;PersistentKeepalive = 25"></textarea>
+                                </label>
+                                <div><button class="button button-primary" type="submit">Save WireGuard Profile</button></div>
+                            </form>
+                        </section>
+                    </div>
+                </div>
+
+                <div data-vpn-tab-panel="tailscale" hidden>
+                    <div class="two-column">
+                        <section class="panel">
+                            <h3>Tailscale Connection</h3>
+                            <dl class="info-list section-spacer-sm">
+                                <div><dt>Installed</dt><dd data-vpn-ts="installed">—</dd></div>
+                                <div><dt>Backend State</dt><dd data-vpn-ts="state">—</dd></div>
+                                <div><dt>Tailscale IP</dt><dd class="mono-cell" data-vpn-ts="ip">—</dd></div>
+                                <div><dt>Hostname</dt><dd data-vpn-ts="hostname">—</dd></div>
+                            </dl>
+                            <form class="stack-form section-spacer" data-vpn-ts-form>
+                                <label>Auth Key (from Tailscale Admin Console → Keys)
+                                    <input type="password" data-vpn-ts-key maxlength="160" autocomplete="off" placeholder="tskey-auth-... (optional if already logged in)">
+                                </label>
+                                <label>Device Hostname (optional)
+                                    <input type="text" data-vpn-ts-hostname maxlength="63" placeholder="web-server">
+                                </label>
+                                <label class="checkbox-label"><input type="checkbox" data-vpn-ts-accept-routes checked> Accept advertised subnet routes (recommended for office LAN / MSSQL)</label>
+                                <div class="button-row">
+                                    <button class="button button-primary" type="submit">Connect / Up</button>
+                                    <button class="button button-secondary" type="button" data-vpn-ts-action="vpn-ts-down">Disconnect</button>
+                                    <button class="button button-danger" type="button" data-vpn-ts-action="vpn-ts-logout">Logout</button>
+                                </div>
+                            </form>
+                        </section>
+                        <section class="panel">
+                            <div class="panel-heading"><div><h3>Tailscale Peers</h3><p class="muted">Click <strong>Test 1433</strong> to check MSSQL reachability over Tailscale.</p></div></div>
+                            <div class="table-wrap"><table><thead><tr><th>Hostname</th><th>Tailscale IP</th><th>OS</th><th>Status</th><th>Actions</th></tr></thead><tbody data-vpn-ts-peers><tr><td colspan="5" class="empty-state">No Tailscale peers detected.</td></tr></tbody></table></div>
+                        </section>
+                    </div>
+                </div>
+
+                <div data-vpn-tab-panel="openvpn" hidden>
+                    <div class="two-column">
+                        <section class="panel">
+                            <div class="panel-heading"><div><h3>OpenVPN Profiles</h3><p class="muted">Managed under <code>/etc/openvpn/client/sc-*.conf</code> with forced <code>route-nopull</code> split-tunnel.</p></div></div>
+                            <div class="table-wrap"><table><thead><tr><th>Profile</th><th>Status</th><th>Boot</th><th>Remote</th><th>Split-Tunnel Routes</th><th>Auth</th><th>Actions</th></tr></thead><tbody data-vpn-ovpn-list><tr><td colspan="7" class="empty-state">Loading…</td></tr></tbody></table></div>
+                        </section>
+                        <section class="panel">
+                            <h3>Add / Update OpenVPN Profile</h3>
+                            <p class="muted">Server-pushed default routes (<code>redirect-gateway</code>) and external script directives are automatically stripped/blocked.</p>
+                            <form class="stack-form section-spacer-sm" data-vpn-ovpn-form>
+                                <label>Profile name (1–21 chars: a-z, 0-9, _, -)
+                                    <input type="text" data-vpn-ovpn-name maxlength="21" pattern="[a-zA-Z0-9][a-zA-Z0-9_-]{0,20}" required placeholder="office (creates sc-office)">
+                                </label>
+                                <label>Split-Tunnel Subnets / IPs (comma-separated IPv4 CIDR)
+                                    <input type="text" data-vpn-ovpn-routes maxlength="512" required placeholder="192.168.1.50/32, 192.168.10.0/24">
+                                </label>
+                                <div class="sftp-connect-grid">
+                                    <label>VPN Username (optional)
+                                        <input type="text" data-vpn-ovpn-user maxlength="128" autocomplete="off" placeholder="Optional">
+                                    </label>
+                                    <label>VPN Password (optional)
+                                        <input type="password" data-vpn-ovpn-pass maxlength="128" autocomplete="new-password" placeholder="Optional">
+                                    </label>
+                                </div>
+                                <label>OpenVPN Config (<code>.ovpn</code>)
+                                    <textarea class="sftp-key-input" data-vpn-ovpn-config rows="8" required placeholder="client&#10;dev tun&#10;proto udp&#10;remote vpn.office.com 1194&#10;..."></textarea>
+                                </label>
+                                <div><button class="button button-primary" type="submit">Save OpenVPN Profile</button></div>
+                            </form>
+                        </section>
+                    </div>
+                </div>
+
+                <section class="panel section-spacer">
+                    <div class="panel-heading">
+                        <div>
+                            <h3>VPN TCP Connectivity Tester</h3>
+                            <p class="muted">Verify reachability from this Web Server to your private MSSQL, PostgreSQL, MySQL, or SMB Share over the active VPN tunnel.</p>
+                        </div>
+                        <span class="badge" data-vpn-test-result>Ready</span>
+                    </div>
+                    <form class="ext-toolbar" data-vpn-test-form>
+                        <label>Target IP or Hostname
+                            <input type="text" data-vpn-test-host maxlength="253" required placeholder="192.168.1.50 or 100.64.0.10">
+                        </label>
+                        <label>TCP Port
+                            <input type="number" min="1" max="65535" data-vpn-test-port required value="1433">
+                        </label>
+                        <div class="button-row" style="margin-top:0">
+                            <button class="button button-ghost button-small" type="button" data-vpn-port-preset="1433">1433 MSSQL</button>
+                            <button class="button button-ghost button-small" type="button" data-vpn-port-preset="445">445 SMB</button>
+                            <button class="button button-ghost button-small" type="button" data-vpn-port-preset="5432">5432 PG</button>
+                            <button class="button button-ghost button-small" type="button" data-vpn-port-preset="3306">3306 MySQL</button>
+                            <button class="button button-primary" type="submit">Test Connection</button>
+                        </div>
+                    </form>
+                </section>
+            </section>
+
             <section class="dashboard-section" data-panel="logs"><div class="section-heading"><div><h2>Logs</h2><p class="muted">Output is escaped before rendering.</p></div></div><section class="panel"><div class="toolbar"><label>Source <select data-log-type><option value="nginx-error">Nginx error</option><option value="nginx-access">Nginx access</option><option value="audit">Audit</option><option value="login">Login</option><option value="system">System</option></select></label><button class="button button-secondary" type="button" data-load-logs>Load last 100</button></div><pre class="log-viewer" data-logs>Choose a log source to load it.</pre></section></section>
 
             <section class="dashboard-section" data-panel="backup">
@@ -707,6 +863,6 @@ $read_only = dashboard_config('DASHBOARD_READ_ONLY', '0') === '1';
 </div>
 
 <div class="toast" data-toast role="status" aria-live="polite"></div>
-<script src="assets/js/dashboard.js?v=7" defer></script>
+<script src="assets/js/dashboard.js?v=8" defer></script>
 </body>
 </html>

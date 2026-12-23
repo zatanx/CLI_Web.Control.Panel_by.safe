@@ -975,6 +975,73 @@ dashboard_logs() {
   fi
 }
 
+dashboard_vpn_wg_save_from_stdin() {
+  local name=${1:-} tmpfile size rc=0
+  name=${name,,}
+  vpn_valid_wg_name "$name" || die 'Invalid WireGuard profile name.' "$EXIT_VALIDATION"
+  tmpfile=$(mktemp "$STATE_DIR/.vpn-wg-XXXXXX")
+  chmod 0600 "$tmpfile"
+  head -c 65537 > "$tmpfile"
+  size=$(stat -c %s -- "$tmpfile" 2>/dev/null || printf 0)
+  if ((size == 0 || size > 65536)); then
+    rm -f -- "$tmpfile"
+    die 'WireGuard config must be non-empty and under 64 KB.' "$EXIT_VALIDATION"
+  fi
+  if job_run_in_root_namespace vpn wg save "$name" --config-file "$tmpfile"; then rc=0; else rc=$?; fi
+  rm -f -- "$tmpfile"
+  return "$rc"
+}
+
+dashboard_vpn_ts_up_from_stdin() {
+  local ts_host=${1:-} accept_routes=${2:-yes} tmpfile='' key_line='' rc=0
+  IFS= read -r key_line || true
+  key_line=${key_line%$'\r'}
+  local -a args=(vpn tailscale up --accept-routes "$accept_routes")
+  [[ -n "$ts_host" ]] && args+=(--hostname "$ts_host")
+  if [[ -n "$key_line" ]]; then
+    tmpfile=$(mktemp "$STATE_DIR/.vpn-ts-XXXXXX")
+    chmod 0600 "$tmpfile"
+    printf '%s\n' "$key_line" > "$tmpfile"
+    unset key_line
+    args+=(--auth-key-file "$tmpfile")
+  fi
+  if job_run_in_root_namespace "${args[@]}"; then rc=0; else rc=$?; fi
+  [[ -n "$tmpfile" ]] && rm -f -- "$tmpfile"
+  return "$rc"
+}
+
+dashboard_vpn_ovpn_save_from_stdin() {
+  local name=${1:-} routes=${2:-} has_auth=${3:-no} cfg_tmp auth_tmp='' u_line='' p_line='' size rc=0
+  name=${name,,}
+  vpn_valid_ovpn_name "$name" || die 'Invalid OpenVPN profile name.' "$EXIT_VALIDATION"
+  cfg_tmp=$(mktemp "$STATE_DIR/.vpn-ovpn-cfg-XXXXXX")
+  chmod 0600 "$cfg_tmp"
+  if [[ "$has_auth" == yes ]]; then
+    IFS= read -r u_line || true
+    IFS= read -r p_line || true
+    u_line=${u_line%$'\r'}; p_line=${p_line%$'\r'}
+    if [[ -z "$u_line" || -z "$p_line" ]]; then
+      rm -f -- "$cfg_tmp"
+      die 'OpenVPN username and password are required when credentials are enabled.' "$EXIT_VALIDATION"
+    fi
+    auth_tmp=$(mktemp "$STATE_DIR/.vpn-ovpn-auth-XXXXXX")
+    chmod 0600 "$auth_tmp"
+    printf '%s\n%s\n' "$u_line" "$p_line" > "$auth_tmp"
+    unset u_line p_line
+  fi
+  head -c 131073 > "$cfg_tmp"
+  size=$(stat -c %s -- "$cfg_tmp" 2>/dev/null || printf 0)
+  if ((size == 0 || size > 131072)); then
+    rm -f -- "$cfg_tmp" "$auth_tmp"
+    die 'OpenVPN config must be non-empty and under 128 KB.' "$EXIT_VALIDATION"
+  fi
+  local -a args=(vpn openvpn save "$name" --routes "$routes" --config-file "$cfg_tmp")
+  [[ -n "$auth_tmp" ]] && args+=(--auth-file "$auth_tmp")
+  if job_run_in_root_namespace "${args[@]}"; then rc=0; else rc=$?; fi
+  rm -f -- "$cfg_tmp" "$auth_tmp"
+  return "$rc"
+}
+
 dashboard_firewall_remove_safe() {
   local number=${1:-} dashboard_port ufw_numbered rule_line
   [[ "$number" =~ ^[1-9][0-9]*$ ]] || die 'Invalid UFW rule number.' "$EXIT_VALIDATION"
@@ -1030,6 +1097,34 @@ dashboard_action() {
     firewall-reload) (($# == 0)) || die 'firewall-reload accepts no arguments.' "$EXIT_INVALID_ARGUMENT"; job_run_in_root_namespace firewall reload ;;
     firewall-add) (($# == 3)) || die 'firewall-add requires PORT PROTOCOL SOURCE.' "$EXIT_INVALID_ARGUMENT"; job_run_in_root_namespace firewall add "$1" "$2" "$3" ;;
     firewall-remove) (($# == 1)) || die 'firewall-remove requires RULE_NUMBER.' "$EXIT_INVALID_ARGUMENT"; dashboard_firewall_remove_safe "$1" ;;
+    vpn-install)
+      (($# == 1)) || die 'vpn-install requires wireguard, tailscale, or openvpn.' "$EXIT_INVALID_ARGUMENT"
+      [[ "$1" == wireguard || "$1" == tailscale || "$1" == openvpn ]] || die 'Invalid VPN provider.' "$EXIT_VALIDATION"
+      job_enqueue vpn-install "$1"
+      ;;
+    vpn-wg-save)
+      [[ "$#" -eq 2 && "${2:-}" == --config-stdin ]] || die 'vpn-wg-save requires NAME --config-stdin.' "$EXIT_INVALID_ARGUMENT"
+      dashboard_vpn_wg_save_from_stdin "$1"
+      ;;
+    vpn-wg-up) (($# == 1)) || die 'vpn-wg-up requires NAME.' "$EXIT_INVALID_ARGUMENT"; job_run_in_root_namespace vpn wg up "$1" ;;
+    vpn-wg-down) (($# == 1)) || die 'vpn-wg-down requires NAME.' "$EXIT_INVALID_ARGUMENT"; job_run_in_root_namespace vpn wg down "$1" ;;
+    vpn-wg-autostart) (($# == 2)) || die 'vpn-wg-autostart requires NAME <on|off>.' "$EXIT_INVALID_ARGUMENT"; job_run_in_root_namespace vpn wg autostart "$1" "$2" ;;
+    vpn-wg-delete) (($# == 1)) || die 'vpn-wg-delete requires NAME.' "$EXIT_INVALID_ARGUMENT"; job_run_in_root_namespace vpn wg delete "$1" ;;
+    vpn-ts-up)
+      [[ "$#" -eq 3 && "${3:-}" == --auth-key-stdin ]] || die 'vpn-ts-up requires HOSTNAME ACCEPT_ROUTES --auth-key-stdin.' "$EXIT_INVALID_ARGUMENT"
+      dashboard_vpn_ts_up_from_stdin "$1" "$2"
+      ;;
+    vpn-ts-down) (($# == 0)) || die 'vpn-ts-down accepts no arguments.' "$EXIT_INVALID_ARGUMENT"; job_run_in_root_namespace vpn tailscale down ;;
+    vpn-ts-logout) (($# == 0)) || die 'vpn-ts-logout accepts no arguments.' "$EXIT_INVALID_ARGUMENT"; job_run_in_root_namespace vpn tailscale logout ;;
+    vpn-ovpn-save)
+      [[ "$#" -eq 4 && "${4:-}" == --payload-stdin ]] || die 'vpn-ovpn-save requires NAME ROUTES HAS_AUTH --payload-stdin.' "$EXIT_INVALID_ARGUMENT"
+      dashboard_vpn_ovpn_save_from_stdin "$1" "$2" "$3"
+      ;;
+    vpn-ovpn-up) (($# == 1)) || die 'vpn-ovpn-up requires NAME.' "$EXIT_INVALID_ARGUMENT"; job_run_in_root_namespace vpn openvpn up "$1" ;;
+    vpn-ovpn-down) (($# == 1)) || die 'vpn-ovpn-down requires NAME.' "$EXIT_INVALID_ARGUMENT"; job_run_in_root_namespace vpn openvpn down "$1" ;;
+    vpn-ovpn-autostart) (($# == 2)) || die 'vpn-ovpn-autostart requires NAME <on|off>.' "$EXIT_INVALID_ARGUMENT"; job_run_in_root_namespace vpn openvpn autostart "$1" "$2" ;;
+    vpn-ovpn-delete) (($# == 1)) || die 'vpn-ovpn-delete requires NAME.' "$EXIT_INVALID_ARGUMENT"; job_run_in_root_namespace vpn openvpn delete "$1" ;;
+    vpn-test) (($# == 2)) || die 'vpn-test requires HOST PORT.' "$EXIT_INVALID_ARGUMENT"; vpn_test_connection "$1" "$2" ;;
     backup-all) (($# == 0)) || die 'backup-all accepts no arguments.' "$EXIT_INVALID_ARGUMENT"; job_enqueue backup-all ;;
     backup-restore)
       (($# == 1)) || die 'backup-restore requires one archive name.' "$EXIT_INVALID_ARGUMENT"
@@ -1467,6 +1562,7 @@ cmd_dashboard() {
     databases) (($# == 0)) || die 'dashboard databases accepts no arguments.' "$EXIT_INVALID_ARGUMENT"; dashboard_databases ;;
     sftp) (($# == 0)) || die 'dashboard sftp accepts no arguments.' "$EXIT_INVALID_ARGUMENT"; dashboard_sftp ;;
     extensions) (($# <= 1)) || die 'dashboard extensions accepts at most one PHP version.' "$EXIT_INVALID_ARGUMENT"; extensions_json "$@" ;;
+    vpn) (($# == 0)) || die 'dashboard vpn accepts no arguments.' "$EXIT_INVALID_ARGUMENT"; vpn_json ;;
     firewall) (($# == 0)) || die 'dashboard firewall accepts no arguments.' "$EXIT_INVALID_ARGUMENT"; dashboard_firewall ;;
     nginx-global) (($# == 0)) || die 'dashboard nginx-global accepts no arguments.' "$EXIT_INVALID_ARGUMENT"; dashboard_nginx_global ;;
     nginx-files) (($# == 0)) || die 'dashboard nginx-files accepts no arguments.' "$EXIT_INVALID_ARGUMENT"; dashboard_nginx_files ;;

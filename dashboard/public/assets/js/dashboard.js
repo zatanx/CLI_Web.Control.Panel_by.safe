@@ -45,6 +45,7 @@
     let nginxLoadedTarget = { type: '', name: '', content: '' };
     let extData = { php_version: '', installed_versions: [], extensions: [] };
     const extSelected = new Set();
+    let activeVpnTab = 'wireguard';
 
     const showToast = (message, isError = false) => {
         const toast = qs('[data-toast]');
@@ -2092,11 +2093,316 @@
         finally { updateExtSelectedButton(); }
     });
 
+    // --- VPN Clients ---
+    const switchVpnTab = (tab) => {
+        activeVpnTab = tab;
+        qsa('[data-vpn-tab]').forEach((btn) => {
+            const active = btn.dataset.vpnTab === tab;
+            btn.classList.toggle('button-primary', active);
+            btn.classList.toggle('button-ghost', !active);
+        });
+        qsa('[data-vpn-tab-panel]').forEach((panel) => {
+            panel.hidden = panel.dataset.vpnTabPanel !== tab;
+        });
+    };
+    qsa('[data-vpn-tab]').forEach((btn) => btn.addEventListener('click', () => switchVpnTab(btn.dataset.vpnTab)));
+
+    const renderVpnBadge = (provider, installed, activeText, isGood) => {
+        const badge = qs(`[data-vpn-badge="${provider}"]`);
+        if (badge) {
+            badge.className = `badge ${installed ? (isGood ? 'badge-ok' : 'badge-info') : ''}`;
+            badge.textContent = installed ? 'Installed' : 'Not installed';
+        }
+        const stat = qs(`[data-vpn-stat="${provider}"]`);
+        if (stat) stat.textContent = activeText;
+        const wrap = qs(`[data-vpn-install-wrap="${provider}"]`);
+        if (wrap) wrap.hidden = installed;
+    };
+
+    const loadVpn = async () => {
+        try {
+            const res = await apiGet('vpn');
+            const d = res.data || {};
+            const wg = d.wireguard || { installed: 'no', profiles: [] };
+            const ts = d.tailscale || { installed: 'no', state: 'Stopped', ip: '', hostname: '', peers: [] };
+            const ovpn = d.openvpn || { installed: 'no', profiles: [] };
+
+            const wgProfiles = Array.isArray(wg.profiles) ? wg.profiles : [];
+            const wgActive = wgProfiles.filter((p) => p.state === 'running').length;
+            renderVpnBadge('wireguard', wg.installed === 'yes', wg.installed === 'yes' ? `${wgActive} / ${wgProfiles.length} active` : 'Not installed', wgActive > 0);
+
+            const tsRunning = ts.state === 'Running';
+            renderVpnBadge('tailscale', ts.installed === 'yes', ts.installed === 'yes' ? (ts.state || 'Stopped') : 'Not installed', tsRunning);
+            setText('[data-vpn-ts-ip-mini]', ts.ip ? `Tailscale IP: ${ts.ip}` : 'Zero-config WireGuard mesh VPN');
+
+            const ovpnProfiles = Array.isArray(ovpn.profiles) ? ovpn.profiles : [];
+            const ovpnActive = ovpnProfiles.filter((p) => p.state === 'running').length;
+            renderVpnBadge('openvpn', ovpn.installed === 'yes', ovpn.installed === 'yes' ? `${ovpnActive} / ${ovpnProfiles.length} active` : 'Not installed', ovpnActive > 0);
+
+            // Render WireGuard table
+            const wgBody = qs('[data-vpn-wg-list]');
+            if (wgBody) {
+                wgBody.replaceChildren();
+                if (!wgProfiles.length) {
+                    wgBody.innerHTML = '<tr><td colspan="8" class="empty-state">No WireGuard profiles configured.</td></tr>';
+                } else {
+                    wgProfiles.forEach((p) => {
+                        const row = document.createElement('tr');
+                        const tdIf = document.createElement('td'); tdIf.className = 'mono-cell'; tdIf.textContent = escapeText(p.interface);
+                        const tdSt = document.createElement('td');
+                        const sb = document.createElement('span'); sb.className = `badge ${p.state === 'running' ? 'badge-ok' : ''}`; sb.textContent = p.state === 'running' ? 'Running' : 'Stopped';
+                        tdSt.appendChild(sb);
+                        const tdBoot = document.createElement('td'); tdBoot.textContent = p.autostart === 'yes' ? 'On' : 'Off';
+                        const tdAddr = document.createElement('td'); tdAddr.className = 'mono-cell'; tdAddr.textContent = escapeText(p.address || '—');
+                        const tdEp = document.createElement('td'); tdEp.className = 'mono-cell'; tdEp.textContent = escapeText(p.endpoint || '—');
+                        const tdAllow = document.createElement('td'); tdAllow.className = 'mono-cell'; tdAllow.textContent = escapeText(p.allowed_ips || '—');
+                        const tdHs = document.createElement('td');
+                        tdHs.textContent = p.state === 'running'
+                            ? `${p.handshake || 'Waiting…'} · ↓${formatBytes(p.rx_bytes)} ↑${formatBytes(p.tx_bytes)}`
+                            : '—';
+                        const tdAct = document.createElement('td'); tdAct.className = 'sftp-actions';
+                        const toggleBtn = document.createElement('button');
+                        toggleBtn.type = 'button'; toggleBtn.className = `button ${p.state === 'running' ? 'button-secondary' : 'button-primary'} button-small`;
+                        toggleBtn.textContent = p.state === 'running' ? 'Stop' : 'Start';
+                        toggleBtn.dataset.vpnAction = p.state === 'running' ? 'vpn-wg-down' : 'vpn-wg-up';
+                        toggleBtn.dataset.vpnTarget = p.name;
+                        const bootBtn = document.createElement('button');
+                        bootBtn.type = 'button'; bootBtn.className = 'button button-secondary button-small';
+                        bootBtn.textContent = p.autostart === 'yes' ? 'Boot Off' : 'Boot On';
+                        bootBtn.dataset.vpnAction = 'vpn-wg-autostart';
+                        bootBtn.dataset.vpnTarget = p.name;
+                        bootBtn.dataset.vpnMode = p.autostart === 'yes' ? 'off' : 'on';
+                        const delBtn = document.createElement('button');
+                        delBtn.type = 'button'; delBtn.className = 'button button-danger button-small'; delBtn.textContent = 'Delete';
+                        delBtn.dataset.vpnAction = 'vpn-wg-delete'; delBtn.dataset.vpnTarget = p.name;
+                        tdAct.append(toggleBtn, bootBtn, delBtn);
+                        row.append(tdIf, tdSt, tdBoot, tdAddr, tdEp, tdAllow, tdHs, tdAct);
+                        wgBody.appendChild(row);
+                    });
+                }
+            }
+
+            // Render Tailscale details & peers
+            setText('[data-vpn-ts="installed"]', ts.installed === 'yes' ? 'Yes' : 'No');
+            setText('[data-vpn-ts="state"]', ts.state || '—');
+            setText('[data-vpn-ts="ip"]', ts.ip || '—');
+            setText('[data-vpn-ts="hostname"]', ts.hostname || '—');
+            const peersBody = qs('[data-vpn-ts-peers]');
+            if (peersBody) {
+                const peers = Array.isArray(ts.peers) ? ts.peers : [];
+                peersBody.replaceChildren();
+                if (!peers.length) {
+                    peersBody.innerHTML = '<tr><td colspan="5" class="empty-state">No Tailscale peers detected.</td></tr>';
+                } else {
+                    peers.forEach((peer) => {
+                        const row = document.createElement('tr');
+                        const tdH = document.createElement('td'); tdH.textContent = escapeText(peer.hostname || peer.dns_name || '—');
+                        const tdIp = document.createElement('td'); tdIp.className = 'mono-cell'; tdIp.textContent = escapeText(peer.ip || '—');
+                        const tdOs = document.createElement('td'); tdOs.textContent = escapeText(peer.os || '—');
+                        const tdOn = document.createElement('td');
+                        const ob = document.createElement('span'); ob.className = `badge ${peer.online === 'yes' ? 'badge-ok' : ''}`; ob.textContent = peer.online === 'yes' ? 'Online' : 'Offline';
+                        tdOn.appendChild(ob);
+                        const tdAct = document.createElement('td');
+                        if (peer.ip) {
+                            const tBtn = document.createElement('button');
+                            tBtn.type = 'button'; tBtn.className = 'button button-secondary button-small'; tBtn.textContent = 'Test 1433';
+                            tBtn.dataset.vpnQuickTestIp = peer.ip;
+                            tdAct.appendChild(tBtn);
+                        }
+                        row.append(tdH, tdIp, tdOs, tdOn, tdAct);
+                        peersBody.appendChild(row);
+                    });
+                }
+            }
+
+            // Render OpenVPN table
+            const ovpnBody = qs('[data-vpn-ovpn-list]');
+            if (ovpnBody) {
+                ovpnBody.replaceChildren();
+                if (!ovpnProfiles.length) {
+                    ovpnBody.innerHTML = '<tr><td colspan="7" class="empty-state">No OpenVPN profiles configured.</td></tr>';
+                } else {
+                    ovpnProfiles.forEach((p) => {
+                        const row = document.createElement('tr');
+                        const tdN = document.createElement('td'); tdN.className = 'mono-cell'; tdN.textContent = escapeText(p.unit);
+                        const tdSt = document.createElement('td');
+                        const sb = document.createElement('span'); sb.className = `badge ${p.state === 'running' ? 'badge-ok' : ''}`; sb.textContent = p.state === 'running' ? 'Running' : 'Stopped';
+                        tdSt.appendChild(sb);
+                        const tdBoot = document.createElement('td'); tdBoot.textContent = p.autostart === 'yes' ? 'On' : 'Off';
+                        const tdRem = document.createElement('td'); tdRem.className = 'mono-cell'; tdRem.textContent = escapeText(p.remote || '—');
+                        const tdR = document.createElement('td'); tdR.className = 'mono-cell'; tdR.textContent = escapeText(p.routes || '—');
+                        const tdAuth = document.createElement('td'); tdAuth.textContent = p.has_auth === 'yes' ? 'User/Pass' : 'Cert only';
+                        const tdAct = document.createElement('td'); tdAct.className = 'sftp-actions';
+                        const toggleBtn = document.createElement('button');
+                        toggleBtn.type = 'button'; toggleBtn.className = `button ${p.state === 'running' ? 'button-secondary' : 'button-primary'} button-small`;
+                        toggleBtn.textContent = p.state === 'running' ? 'Stop' : 'Start';
+                        toggleBtn.dataset.vpnAction = p.state === 'running' ? 'vpn-ovpn-down' : 'vpn-ovpn-up';
+                        toggleBtn.dataset.vpnTarget = p.name;
+                        const bootBtn = document.createElement('button');
+                        bootBtn.type = 'button'; bootBtn.className = 'button button-secondary button-small';
+                        bootBtn.textContent = p.autostart === 'yes' ? 'Boot Off' : 'Boot On';
+                        bootBtn.dataset.vpnAction = 'vpn-ovpn-autostart';
+                        bootBtn.dataset.vpnTarget = p.name;
+                        bootBtn.dataset.vpnMode = p.autostart === 'yes' ? 'off' : 'on';
+                        const delBtn = document.createElement('button');
+                        delBtn.type = 'button'; delBtn.className = 'button button-danger button-small'; delBtn.textContent = 'Delete';
+                        delBtn.dataset.vpnAction = 'vpn-ovpn-delete'; delBtn.dataset.vpnTarget = p.name;
+                        tdAct.append(toggleBtn, bootBtn, delBtn);
+                        row.append(tdN, tdSt, tdBoot, tdRem, tdR, tdAuth, tdAct);
+                        ovpnBody.appendChild(row);
+                    });
+                }
+            }
+        } catch (error) { showToast(error.message, true); }
+    };
+
+    qs('[data-vpn-refresh]')?.addEventListener('click', loadVpn);
+
+    qsa('[data-vpn-install]').forEach((btn) => btn.addEventListener('click', async () => {
+        const provider = btn.dataset.vpnInstall;
+        const confirmRes = await showConfirmModal(`Install ${provider} client package in the background?`, true);
+        if (!confirmRes.ok) return;
+        btn.disabled = true;
+        try {
+            const res = await apiPost('vpn-install', provider, true, { current_password: confirmRes.password });
+            showToast(res.message || `Installing ${provider}…`);
+            if (res.job_id) openJobsSectionAndWatch(res.job_id);
+            else await loadVpn();
+        } catch (error) { showToast(error.message, true); }
+        finally { btn.disabled = false; }
+    }));
+
+    const handleVpnRowAction = async (event) => {
+        const btn = event.target.closest('button[data-vpn-action]');
+        if (!btn) return;
+        const action = btn.dataset.vpnAction;
+        const target = btn.dataset.vpnTarget;
+        const mode = btn.dataset.vpnMode || '';
+        const confirmRes = await showConfirmModal(`Execute ${action} for "${target}"${mode ? ` (${mode})` : ''}?`, true);
+        if (!confirmRes.ok) return;
+        btn.disabled = true;
+        try {
+            const extra = { current_password: confirmRes.password };
+            if (mode) extra.mode = mode;
+            const res = await apiPost(action, target, true, extra);
+            showToast(res.output || 'VPN updated.');
+            await loadVpn();
+        } catch (error) { showToast(error.message, true); }
+        finally { btn.disabled = false; }
+    };
+    qs('[data-vpn-wg-list]')?.addEventListener('click', handleVpnRowAction);
+    qs('[data-vpn-ovpn-list]')?.addEventListener('click', handleVpnRowAction);
+
+    qs('[data-vpn-wg-form]')?.addEventListener('submit', async (event) => {
+        event.preventDefault();
+        const name = (qs('[data-vpn-wg-name]')?.value || '').trim().toLowerCase();
+        const cfg = qs('[data-vpn-wg-config]')?.value || '';
+        if (!name || !cfg.trim()) { showToast('Profile name and WireGuard config are required.', true); return; }
+        const confirmRes = await showConfirmModal(`Save WireGuard profile "wg-${name}"?`, true);
+        if (!confirmRes.ok) return;
+        const btn = event.target.querySelector('button[type="submit"]');
+        if (btn) btn.disabled = true;
+        try {
+            await apiPost('vpn-wg-save', name, true, { vpn_config: cfg, current_password: confirmRes.password });
+            showToast(`WireGuard profile wg-${name} saved.`);
+            event.target.reset();
+            await loadVpn();
+        } catch (error) { showToast(error.message, true); }
+        finally { if (btn) btn.disabled = false; }
+    });
+
+    qs('[data-vpn-ts-form]')?.addEventListener('submit', async (event) => {
+        event.preventDefault();
+        const authKey = (qs('[data-vpn-ts-key]')?.value || '').trim();
+        const hostname = (qs('[data-vpn-ts-hostname]')?.value || '').trim().toLowerCase();
+        const acceptRoutes = qs('[data-vpn-ts-accept-routes]')?.checked ? 'yes' : 'no';
+        const confirmRes = await showConfirmModal('Connect Tailscale with these settings?', true);
+        if (!confirmRes.ok) return;
+        const btn = event.target.querySelector('button[type="submit"]');
+        if (btn) btn.disabled = true;
+        try {
+            await apiPost('vpn-ts-up', '', true, { auth_key: authKey, hostname, accept_routes: acceptRoutes, current_password: confirmRes.password });
+            showToast('Tailscale connected.');
+            if (qs('[data-vpn-ts-key]')) qs('[data-vpn-ts-key]').value = '';
+            await loadVpn();
+        } catch (error) { showToast(error.message, true); }
+        finally { if (btn) btn.disabled = false; }
+    });
+
+    qsa('[data-vpn-ts-action]').forEach((btn) => btn.addEventListener('click', async () => {
+        const action = btn.dataset.vpnTsAction;
+        const label = action === 'vpn-ts-logout' ? 'Logout this server from Tailscale?' : 'Disconnect Tailscale tunnel?';
+        const confirmRes = await showConfirmModal(label, true);
+        if (!confirmRes.ok) return;
+        btn.disabled = true;
+        try {
+            await apiPost(action, '', true, { current_password: confirmRes.password });
+            showToast('Tailscale updated.');
+            await loadVpn();
+        } catch (error) { showToast(error.message, true); }
+        finally { btn.disabled = false; }
+    }));
+
+    qs('[data-vpn-ts-peers]')?.addEventListener('click', (event) => {
+        const btn = event.target.closest('button[data-vpn-quick-test-ip]');
+        if (!btn) return;
+        if (qs('[data-vpn-test-host]')) qs('[data-vpn-test-host]').value = btn.dataset.vpnQuickTestIp;
+        if (qs('[data-vpn-test-port]')) qs('[data-vpn-test-port]').value = '1433';
+        qs('[data-vpn-test-form]')?.requestSubmit();
+    });
+
+    qs('[data-vpn-ovpn-form]')?.addEventListener('submit', async (event) => {
+        event.preventDefault();
+        const name = (qs('[data-vpn-ovpn-name]')?.value || '').trim().toLowerCase();
+        const routes = (qs('[data-vpn-ovpn-routes]')?.value || '').trim();
+        const vpnUser = (qs('[data-vpn-ovpn-user]')?.value || '').trim();
+        const vpnPass = qs('[data-vpn-ovpn-pass]')?.value || '';
+        const cfg = qs('[data-vpn-ovpn-config]')?.value || '';
+        if (!name || !routes || !cfg.trim()) { showToast('Profile name, split-tunnel routes, and .ovpn config are required.', true); return; }
+        const confirmRes = await showConfirmModal(`Save OpenVPN profile "sc-${name}" with split-tunnel routes (${routes})?`, true);
+        if (!confirmRes.ok) return;
+        const btn = event.target.querySelector('button[type="submit"]');
+        if (btn) btn.disabled = true;
+        try {
+            await apiPost('vpn-ovpn-save', name, true, {
+                vpn_routes: routes, vpn_username: vpnUser, vpn_password: vpnPass, vpn_config: cfg,
+                current_password: confirmRes.password,
+            });
+            showToast(`OpenVPN profile sc-${name} saved.`);
+            event.target.reset();
+            await loadVpn();
+        } catch (error) { showToast(error.message, true); }
+        finally { if (btn) btn.disabled = false; }
+    });
+
+    qsa('[data-vpn-port-preset]').forEach((btn) => btn.addEventListener('click', () => {
+        if (qs('[data-vpn-test-port]')) qs('[data-vpn-test-port]').value = btn.dataset.vpnPortPreset;
+    }));
+
+    qs('[data-vpn-test-form]')?.addEventListener('submit', async (event) => {
+        event.preventDefault();
+        const host = (qs('[data-vpn-test-host]')?.value || '').trim();
+        const port = (qs('[data-vpn-test-port]')?.value || '').trim();
+        const badge = qs('[data-vpn-test-result]');
+        if (!host || !port) return;
+        const btn = event.target.querySelector('button[type="submit"]');
+        if (btn) btn.disabled = true;
+        if (badge) { badge.className = 'badge badge-info'; badge.textContent = `Testing ${host}:${port}…`; }
+        try {
+            const res = await apiPost('vpn-test', '', false, { host, port });
+            if (badge) { badge.className = 'badge badge-ok'; badge.textContent = res.output || `REACHABLE ${host}:${port}`; }
+            showToast(res.output || `Connected to ${host}:${port}`);
+        } catch (error) {
+            if (badge) { badge.className = 'badge badge-bad'; badge.textContent = error.message; }
+            showToast(error.message, true);
+        } finally { if (btn) btn.disabled = false; }
+    });
+
     // --- Navigation & Generic Action Buttons ---
     const sectionTitles = {
         dashboard: 'Dashboard Overview', websites: 'Websites', nginx: 'Nginx', 'php-fpm': 'PHP-FPM',
         extensions: 'Extensions',
-        mariadb: 'MariaDB', sftp: 'SFTP Users', ssl: 'SSL Certificates', firewall: 'Firewall',
+        mariadb: 'MariaDB', sftp: 'SFTP Users', ssl: 'SSL Certificates', firewall: 'Firewall', vpn: 'VPN Clients',
         'bot-protection': 'Bot Protection', logs: 'Logs', cron: 'Cron Jobs', backup: 'Backup',
         updates: 'System Update', jobs: 'Background Jobs', settings: 'Settings',
     };
@@ -2112,6 +2418,7 @@
         if (section === 'mariadb') loadDatabases();
         if (section === 'sftp') loadSftp();
         if (section === 'firewall') loadFirewall();
+        if (section === 'vpn') loadVpn();
         if (section === 'backup') loadBackups();
         if (section === 'cron') loadCron();
         if (section === 'jobs') loadJobs();

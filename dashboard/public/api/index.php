@@ -11,7 +11,7 @@ $resource = (string) ($_GET['resource'] ?? 'snapshot');
 
 if ($_SERVER['REQUEST_METHOD'] === 'GET') {
     try {
-        $direct_resources = ['snapshot', 'websites', 'databases', 'sftp', 'firewall', 'nginx-global', 'nginx-files', 'backups', 'cron', 'cron-status', 'jobs'];
+        $direct_resources = ['snapshot', 'websites', 'databases', 'sftp', 'vpn', 'firewall', 'nginx-global', 'nginx-files', 'backups', 'cron', 'cron-status', 'jobs'];
         if (in_array($resource, $direct_resources, true)) {
             dashboard_json_response(dashboard_json_command($resource));
         }
@@ -114,6 +114,9 @@ if ($action === 'totp-setup') {
 
 $requires_confirmation = in_array($action, [
     'nginx-restart', 'nginx-global-set', 'nginx-block-save', 'nginx-restore', 'nginx-backup-delete', 'firewall-reload', 'firewall-add', 'firewall-remove',
+    'vpn-install', 'vpn-wg-save', 'vpn-wg-up', 'vpn-wg-down', 'vpn-wg-autostart', 'vpn-wg-delete',
+    'vpn-ts-up', 'vpn-ts-down', 'vpn-ts-logout',
+    'vpn-ovpn-save', 'vpn-ovpn-up', 'vpn-ovpn-down', 'vpn-ovpn-autostart', 'vpn-ovpn-delete',
     'backup-all', 'backup-delete', 'backup-restore',
     'website-add', 'website-root', 'website-remove', 'website-php-set', 'website-php-config', 'website-csp-set', 'website-nginx-set', 'website-access-set',
     'php-fpm-reload', 'php-fpm-restart', 'ext-install', 'ext-remove',
@@ -145,6 +148,9 @@ $requires_reauth = in_array($action, [
     'password-change', 'totp-add', 'totp-enable', 'totp-remove', 'totp-disable',
     'cron-add-system', 'cron-edit',
     'ext-install', 'ext-remove',
+    'vpn-install', 'vpn-wg-save', 'vpn-wg-up', 'vpn-wg-down', 'vpn-wg-autostart', 'vpn-wg-delete',
+    'vpn-ts-up', 'vpn-ts-down', 'vpn-ts-logout',
+    'vpn-ovpn-save', 'vpn-ovpn-up', 'vpn-ovpn-down', 'vpn-ovpn-autostart', 'vpn-ovpn-delete',
 ], true) || ($action === 'dashboard-config-set' && $key_param === 'read-only')
   || ($cron_target_is_system || (in_array($action, ['cron-enable', 'cron-disable', 'cron-run', 'cron-delete'], true) && (string) ($_POST['job_type'] ?? '') === 'system'));
 
@@ -184,6 +190,14 @@ $password_mode_param = trim((string) ($_POST['password_mode'] ?? 'auto'));
 $sftp_password_param = (string) ($_POST['sftp_password'] ?? '');
 $sftp_password_confirm = (string) ($_POST['sftp_password_confirm'] ?? '');
 $extensions_param = strtolower(trim((string) ($_POST['extensions'] ?? '')));
+$vpn_config_param = str_replace("\r\n", "\n", (string) ($_POST['vpn_config'] ?? ''));
+$vpn_routes_param = trim((string) ($_POST['vpn_routes'] ?? ''));
+$vpn_auth_key_param = trim((string) ($_POST['auth_key'] ?? ''));
+$vpn_hostname_param = strtolower(trim((string) ($_POST['hostname'] ?? '')));
+$vpn_accept_routes_param = trim((string) ($_POST['accept_routes'] ?? 'yes'));
+$vpn_username_param = trim((string) ($_POST['vpn_username'] ?? ''));
+$vpn_password_param = (string) ($_POST['vpn_password'] ?? '');
+$vpn_host_param = trim((string) ($_POST['host'] ?? ''));
 
 $stdin_input = null;
 $cli_action = $action;
@@ -250,6 +264,21 @@ try {
             'nginx-block-test' => ['nginx-block-test', $block_type, $block_type === 'main' ? 'nginx.conf' : $block_name, '--content-stdin'],
             'nginx-block-save' => ['nginx-block-save', $block_type, $block_type === 'main' ? 'nginx.conf' : $block_name, '--content-stdin'],
             'firewall-add' => ['firewall-add', $port_param, $protocol_param, $source_param === '' ? 'any' : $source_param],
+            'vpn-install' => ['vpn-install', $target],
+            'vpn-wg-save' => ['vpn-wg-save', strtolower($target), '--config-stdin'],
+            'vpn-wg-up' => ['vpn-wg-up', strtolower($target)],
+            'vpn-wg-down' => ['vpn-wg-down', strtolower($target)],
+            'vpn-wg-autostart' => ['vpn-wg-autostart', strtolower($target), $mode_param],
+            'vpn-wg-delete' => ['vpn-wg-delete', strtolower($target)],
+            'vpn-ts-up' => ['vpn-ts-up', $vpn_hostname_param, $vpn_accept_routes_param, '--auth-key-stdin'],
+            'vpn-ts-down' => ['vpn-ts-down'],
+            'vpn-ts-logout' => ['vpn-ts-logout'],
+            'vpn-ovpn-save' => ['vpn-ovpn-save', strtolower($target), $vpn_routes_param, ($vpn_username_param !== '' || $vpn_password_param !== '') ? 'yes' : 'no', '--payload-stdin'],
+            'vpn-ovpn-up' => ['vpn-ovpn-up', strtolower($target)],
+            'vpn-ovpn-down' => ['vpn-ovpn-down', strtolower($target)],
+            'vpn-ovpn-autostart' => ['vpn-ovpn-autostart', strtolower($target), $mode_param],
+            'vpn-ovpn-delete' => ['vpn-ovpn-delete', strtolower($target)],
+            'vpn-test' => ['vpn-test', $vpn_host_param, $port_param],
             'sftp-password-set' => ['sftp-password-set', $target, '--password-stdin'],
             'sftp-auth-mode' => ['sftp-auth-mode', $target, $mode_param],
             'sftp-key-add' => ['sftp-key-add', $target, $label_param, '--key-stdin'],
@@ -276,6 +305,24 @@ try {
             $audit_target = 'cron#' . $target . ':' . $cron_user;
         } elseif ($action === 'ext-install' || $action === 'ext-remove') {
             $audit_target = 'php' . $target . ':' . $extensions_param;
+        } elseif ($action === 'vpn-wg-save') {
+            $stdin_input = $vpn_config_param;
+            $audit_target = 'wg-' . strtolower($target);
+        } elseif ($action === 'vpn-ts-up') {
+            $stdin_input = $vpn_auth_key_param;
+            $audit_target = 'tailscale:routes=' . $vpn_accept_routes_param;
+        } elseif ($action === 'vpn-ovpn-save') {
+            if ($vpn_username_param !== '' || $vpn_password_param !== '') {
+                if ($vpn_username_param === '' || $vpn_password_param === '' || preg_match('/[\r\n]/', $vpn_username_param . $vpn_password_param)) {
+                    throw new RuntimeException('Both OpenVPN username and password are required without newlines.');
+                }
+                $stdin_input = $vpn_username_param . "\n" . $vpn_password_param . "\n" . $vpn_config_param;
+            } else {
+                $stdin_input = $vpn_config_param;
+            }
+            $audit_target = 'sc-' . strtolower($target);
+        } elseif ($action === 'vpn-test') {
+            $audit_target = $vpn_host_param . ':' . $port_param;
         } elseif ($action === 'nginx-block-test' || $action === 'nginx-block-save') {
             $stdin_input = $block_content;
             $audit_target = $block_type . '/' . ($block_type === 'main' ? 'nginx.conf' : $block_name);
