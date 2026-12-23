@@ -599,6 +599,9 @@ $read_only = dashboard_config('DASHBOARD_READ_ONLY', '0') === '1';
                                 <label>Profile name (1–11 chars: a-z, 0-9, _, -)
                                     <input type="text" data-vpn-wg-name maxlength="11" pattern="[a-zA-Z0-9][a-zA-Z0-9_-]{0,10}" required placeholder="office (creates wg-office)">
                                 </label>
+                                <label>Import WireGuard file (<code>.conf</code>)
+                                    <input type="file" accept=".conf,.txt" data-vpn-wg-file>
+                                </label>
                                 <label>WireGuard Config (<code>.conf</code>)
                                     <textarea class="sftp-key-input" data-vpn-wg-config rows="10" required placeholder="[Interface]&#10;PrivateKey = ...&#10;Address = 10.10.0.2/32&#10;&#10;[Peer]&#10;PublicKey = ...&#10;Endpoint = office.example.com:51820&#10;AllowedIPs = 10.10.0.0/24, 192.168.1.50/32&#10;PersistentKeepalive = 25"></textarea>
                                 </label>
@@ -664,6 +667,9 @@ $read_only = dashboard_config('DASHBOARD_READ_ONLY', '0') === '1';
                                         <input type="password" data-vpn-ovpn-pass maxlength="128" autocomplete="new-password" placeholder="Optional">
                                     </label>
                                 </div>
+                                <label>Import OpenVPN file (<code>.ovpn</code>)
+                                    <input type="file" accept=".ovpn,.conf,.txt" data-vpn-ovpn-file>
+                                </label>
                                 <label>OpenVPN Config (<code>.ovpn</code>)
                                     <textarea class="sftp-key-input" data-vpn-ovpn-config rows="8" required placeholder="client&#10;dev tun&#10;proto udp&#10;remote vpn.office.com 1194&#10;..."></textarea>
                                 </label>
@@ -863,6 +869,6 @@ $read_only = dashboard_config('DASHBOARD_READ_ONLY', '0') === '1';
 </div>
 
 <div class="toast" data-toast role="status" aria-live="polite"></div>
-<script src="assets/js/dashboard.js?v=8" defer></script>
+<script src="assets/js/dashboard.js?v=9" defer></script>
 </body>
 </html>

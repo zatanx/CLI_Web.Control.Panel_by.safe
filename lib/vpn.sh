@@ -423,11 +423,12 @@ vpn_ovpn_sanitize_and_build() {
     [[ -z "$trimmed" || "$trimmed" == \#* || "$trimmed" == \;* ]] && continue
     directive=${trimmed%%[[:space:]]*}
     case "${directive,,}" in
-      script-security|up|down|route-up|route-pre-down|client-connect|client-disconnect|learn-address|auth-user-pass-verify|ipchange|tls-verify|plugin|management|setenv|setenv-safe)
+      up|down|route-up|route-pre-down|client-connect|client-disconnect|learn-address|auth-user-pass-verify|ipchange|tls-verify|plugin|management)
         die "OpenVPN directive '$directive' is blocked for security reasons. Remove external script/hook directives." "$EXIT_VALIDATION"
         ;;
-      redirect-gateway|redirect-private|route-nopull|auth-user-pass)
-        # Managed explicitly by serverctl below for split-tunnel & credentials safety.
+      script-security|setenv|setenv-safe|block-outside-dns|register-dns|redirect-gateway|redirect-private|route-nopull|auth-user-pass)
+        # Stripped or managed explicitly by serverctl below for split-tunnel,
+        # Linux compatibility, and credentials safety.
         continue
         ;;
       remote) has_remote=1 ;;

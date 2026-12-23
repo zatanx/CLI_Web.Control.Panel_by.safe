@@ -2293,6 +2293,20 @@
     qs('[data-vpn-wg-list]')?.addEventListener('click', handleVpnRowAction);
     qs('[data-vpn-ovpn-list]')?.addEventListener('click', handleVpnRowAction);
 
+    qs('[data-vpn-wg-file]')?.addEventListener('change', async (event) => {
+        const file = event.target.files?.[0];
+        if (!file) return;
+        if (file.size > 65536) { showToast('WireGuard file exceeds 64 KB limit.', true); event.target.value = ''; return; }
+        const text = await file.text();
+        if (qs('[data-vpn-wg-config]')) qs('[data-vpn-wg-config]').value = text;
+        const nameInput = qs('[data-vpn-wg-name]');
+        if (nameInput && !nameInput.value.trim()) {
+            const base = file.name.replace(/\.[^.]+$/, '').toLowerCase().replace(/^wg-/, '').replace(/[^a-z0-9_-]/g, '').slice(0, 11);
+            if (base && /^[a-z0-9]/.test(base)) nameInput.value = base;
+        }
+        showToast(`Loaded ${file.name}. Verify AllowedIPs before saving.`);
+    });
+
     qs('[data-vpn-wg-form]')?.addEventListener('submit', async (event) => {
         event.preventDefault();
         const name = (qs('[data-vpn-wg-name]')?.value || '').trim().toLowerCase();
@@ -2349,6 +2363,24 @@
         if (qs('[data-vpn-test-host]')) qs('[data-vpn-test-host]').value = btn.dataset.vpnQuickTestIp;
         if (qs('[data-vpn-test-port]')) qs('[data-vpn-test-port]').value = '1433';
         qs('[data-vpn-test-form]')?.requestSubmit();
+    });
+
+    qs('[data-vpn-ovpn-file]')?.addEventListener('change', async (event) => {
+        const file = event.target.files?.[0];
+        if (!file) return;
+        if (file.size > 131072) { showToast('OpenVPN file exceeds 128 KB limit.', true); event.target.value = ''; return; }
+        const text = await file.text();
+        if (qs('[data-vpn-ovpn-config]')) qs('[data-vpn-ovpn-config]').value = text;
+        const nameInput = qs('[data-vpn-ovpn-name]');
+        if (nameInput && !nameInput.value.trim()) {
+            const base = file.name.replace(/\.[^.]+$/, '').toLowerCase().replace(/^sc-/, '').replace(/[^a-z0-9_-]/g, '').slice(0, 21);
+            if (base && /^[a-z0-9]/.test(base)) nameInput.value = base;
+        }
+        if (/^\s*auth-user-pass\b/m.test(text)) {
+            showToast(`Loaded ${file.name} — detected auth-user-pass (enter VPN Username & Password if required).`);
+        } else {
+            showToast(`Loaded ${file.name}. Enter Split-Tunnel Subnets before saving.`);
+        }
     });
 
     qs('[data-vpn-ovpn-form]')?.addEventListener('submit', async (event) => {
