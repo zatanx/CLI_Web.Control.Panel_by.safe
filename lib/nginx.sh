@@ -21,9 +21,10 @@ cmd_nginx() {
     error-log) nginx_log error "$@" ;;
     backup) (($# == 0)) || die "nginx backup accepts no arguments." "$EXIT_INVALID_ARGUMENT"; nginx_backup_config ;;
     backup-list) (($# == 0)) || die "nginx backup-list accepts no arguments." "$EXIT_INVALID_ARGUMENT"; nginx_backup_list ;;
+    backup-delete) nginx_backup_delete "$@" ;;
     restore) nginx_restore_config "$@" ;;
     history) (($# == 0)) || die "nginx history accepts no arguments." "$EXIT_INVALID_ARGUMENT"; nginx_history ;;
-    *) die "Usage: serverctl nginx <status|test|reload|restart|stop|start|config|edit|global|website|security|access-log|error-log|backup|backup-list|restore|history>" "$EXIT_INVALID_ARGUMENT" ;;
+    *) die "Usage: serverctl nginx <status|test|reload|restart|stop|start|config|edit|global|website|security|access-log|error-log|backup|backup-list|backup-delete|restore|history>" "$EXIT_INVALID_ARGUMENT" ;;
   esac
 }
 
@@ -51,7 +52,23 @@ nginx_test() {
   if nginx -t; then ok 'Nginx configuration is valid.'; else error 'Nginx configuration is invalid. Reload/restart was blocked.'; return "$EXIT_VALIDATION"; fi
 }
 
+NGINX_BACKUP_MAX=30
+
 nginx_backup_stamp() { date '+%Y-%m-%d_%H%M%S_%N'; }
+
+nginx_backup_prune() {
+  local backup_dir directory count=0
+  backup_dir=$(nginx_backup_dir)
+  [[ -d "$backup_dir" ]] || return 0
+  find "$backup_dir" -mindepth 1 -maxdepth 1 -type d -name '20??-??-??_*' -mtime "+$BACKUP_RETENTION" -exec rm -rf -- {} +
+  while IFS= read -r directory; do
+    [[ -d "$directory" ]] || continue
+    count=$((count + 1))
+    if ((count > NGINX_BACKUP_MAX)); then
+      rm -rf -- "$directory"
+    fi
+  done < <(find "$backup_dir" -mindepth 1 -maxdepth 1 -type d -name '20??-??-??_*' -print 2>/dev/null | sort -r)
+}
 
 nginx_backup_config() {
   require_root
@@ -68,9 +85,22 @@ SOURCE_IP=$(client_ip)
 NGINX_VERSION=$(nginx -v 2>&1 | sed 's#nginx version: nginx/##')
 EOF
   mv -- "$temporary" "$destination"; chmod -R go-rwx "$destination"; LAST_NGINX_BACKUP=$destination
-  find "$backup_dir" -mindepth 1 -maxdepth 1 -type d -name '20??-??-??_*' -mtime "+$BACKUP_RETENTION" -print -exec rm -rf -- {} +
+  nginx_backup_prune
   audit_event 'nginx backup configuration' SUCCESS "backup=$(basename "$destination")"
   ok "Nginx configuration backup created: $destination"
+}
+
+nginx_backup_delete() {
+  require_root
+  local name=${1:-} selected
+  (($# == 1)) || die "Usage: serverctl nginx backup-delete BACKUP_NAME" "$EXIT_INVALID_ARGUMENT"
+  validate_nginx_backup_name "$name" || die "Invalid Nginx backup name." "$EXIT_VALIDATION"
+  selected="$(nginx_backup_dir)/$name"
+  [[ -d "$selected" && ! -L "$selected" ]] || die "Nginx backup not found: $name" "$EXIT_VALIDATION"
+  confirm "Delete Nginx configuration backup $name?" "$name" || die 'Cancelled.' "$EXIT_GENERAL"
+  rm -rf -- "$selected"
+  audit_event "nginx backup delete" SUCCESS "backup=$name"
+  ok "Nginx configuration backup deleted: $name"
 }
 
 nginx_backup_list() {

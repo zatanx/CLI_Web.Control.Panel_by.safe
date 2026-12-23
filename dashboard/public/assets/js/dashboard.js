@@ -646,7 +646,9 @@
                     const td = document.createElement('td');
                     const btn = document.createElement('button');
                     btn.type = 'button'; btn.className = 'button button-secondary button-small'; btn.textContent = 'Restore'; btn.dataset.nginxRestore = b.name;
-                    td.appendChild(btn); row.appendChild(td); root.appendChild(row);
+                    const delBtn = document.createElement('button');
+                    delBtn.type = 'button'; delBtn.className = 'button button-danger button-small'; delBtn.textContent = 'Delete'; delBtn.dataset.nginxDelete = b.name;
+                    td.append(btn, delBtn); row.appendChild(td); root.appendChild(row);
                 });
             }
         } catch (error) { showToast(error.message, true); }
@@ -726,6 +728,20 @@
         } finally { if (btn) btn.disabled = false; }
     });
     qs('[data-nginx-backups]')?.addEventListener('click', async (event) => {
+        const delBtn = event.target.closest('button[data-nginx-delete]');
+        if (delBtn) {
+            const name = delBtn.dataset.nginxDelete;
+            const confirmRes = await showConfirmModal(`Permanently delete Nginx configuration backup ${name}?`, true);
+            if (!confirmRes.ok) return;
+            delBtn.disabled = true;
+            try {
+                await apiPost('nginx-backup-delete', name, true, { current_password: confirmRes.password });
+                showToast(`Nginx backup ${name} deleted.`);
+                await loadNginxFiles();
+            } catch (error) { showToast(error.message, true); }
+            finally { delBtn.disabled = false; }
+            return;
+        }
         const btn = event.target.closest('button[data-nginx-restore]');
         if (!btn) return;
         const name = btn.dataset.nginxRestore;

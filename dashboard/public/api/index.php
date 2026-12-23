@@ -109,7 +109,7 @@ if ($action === 'totp-setup') {
 }
 
 $requires_confirmation = in_array($action, [
-    'nginx-restart', 'nginx-global-set', 'nginx-block-save', 'nginx-restore', 'firewall-reload', 'firewall-add', 'firewall-remove',
+    'nginx-restart', 'nginx-global-set', 'nginx-block-save', 'nginx-restore', 'nginx-backup-delete', 'firewall-reload', 'firewall-add', 'firewall-remove',
     'backup-all', 'backup-delete', 'backup-restore',
     'website-add', 'website-root', 'website-remove', 'website-php-set', 'website-php-config', 'website-csp-set', 'website-nginx-set', 'website-access-set',
     'php-fpm-reload', 'php-fpm-restart',
@@ -128,7 +128,7 @@ if ($requires_confirmation && (string) ($_POST['confirmed'] ?? '') !== '1') {
 $key_param = trim((string) ($_POST['key'] ?? ''));
 $requires_reauth = in_array($action, [
     'website-remove', 'database-remove', 'backup-delete', 'backup-restore',
-    'nginx-block-save', 'nginx-restore',
+    'nginx-block-save', 'nginx-restore', 'nginx-backup-delete',
     'firewall-remove', 'update-security', 'update-all', 'update-serverctl',
     'password-change', 'totp-add', 'totp-enable', 'totp-remove', 'totp-disable',
 ], true) || ($action === 'dashboard-config-set' && $key_param === 'read-only');

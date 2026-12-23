@@ -248,7 +248,7 @@ $read_only = dashboard_config('DASHBOARD_READ_ONLY', '0') === '1';
                 </section>
 
                 <section class="panel section-spacer">
-                    <div class="panel-heading"><div><h3>Nginx Configuration Backups</h3><p class="muted">Automatic snapshots created before every Nginx change. Restore validates with <code>nginx -t</code> and rolls back on failure.</p></div><button class="button button-secondary" type="button" data-action="nginx-backup" data-confirm="Create an Nginx configuration snapshot now?">Backup Now</button></div>
+                    <div class="panel-heading"><div><h3>Nginx Configuration Backups</h3><p class="muted">Automatic snapshots created before every Nginx change (keeps up to 30 latest within retention). Restore validates with <code>nginx -t</code>; deleting or restoring requires password verification.</p></div><button class="button button-secondary" type="button" data-action="nginx-backup" data-confirm="Create an Nginx configuration snapshot now?">Backup Now</button></div>
                     <div class="table-wrap"><table><thead><tr><th>Backup</th><th>Created</th><th>Size</th><th>Actions</th></tr></thead><tbody data-nginx-backups><tr><td colspan="4" class="empty-state">Loading…</td></tr></tbody></table></div>
                 </section>
             </section>
@@ -641,6 +641,6 @@ $read_only = dashboard_config('DASHBOARD_READ_ONLY', '0') === '1';
 </div>
 
 <div class="toast" data-toast role="status" aria-live="polite"></div>
-<script src="assets/js/dashboard.js?v=4" defer></script>
+<script src="assets/js/dashboard.js?v=5" defer></script>
 </body>
 </html>

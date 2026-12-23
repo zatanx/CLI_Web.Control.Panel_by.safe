@@ -118,6 +118,7 @@ function dashboard_command(string $operation, array $arguments = [], bool $assum
             'nginx-reload' => [0, 0],
             'nginx-restart' => [0, 0],
             'nginx-backup' => [0, 0],
+            'nginx-backup-delete' => [1, 1],
             'nginx-restore' => [1, 1],
             'nginx-block-test' => [3, 3],
             'nginx-block-save' => [3, 3],
@@ -314,7 +315,7 @@ function dashboard_command(string $operation, array $arguments = [], bool $assum
         if (in_array($action, ['database-create', 'database-remove'], true) && !preg_match('/^[A-Za-z][A-Za-z0-9_]{0,47}$/', (string) $arguments[1])) {
             throw new RuntimeException('Invalid database name.');
         }
-        if ($action === 'nginx-restore' && !preg_match('/^20[0-9]{2}-[01][0-9]-[0-3][0-9]_[0-2][0-9][0-5][0-9][0-5][0-9]_[0-9]+$/', (string) $arguments[1])) {
+        if (in_array($action, ['nginx-restore', 'nginx-backup-delete'], true) && !preg_match('/^20[0-9]{2}-[01][0-9]-[0-3][0-9]_[0-2][0-9][0-5][0-9][0-5][0-9]_[0-9]+$/', (string) $arguments[1])) {
             throw new RuntimeException('Invalid Nginx backup name.');
         }
         if ($action === 'nginx-block-test' || $action === 'nginx-block-save') {

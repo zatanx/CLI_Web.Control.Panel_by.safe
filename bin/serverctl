@@ -92,7 +92,7 @@ Commands:
   nginx global show|set KEY VALUE
   nginx website list|view DOMAIN|set DOMAIN KEY VALUE
   nginx security|access-log|error-log
-  nginx backup|backup-list|restore NAME|history
+  nginx backup|backup-list|backup-delete NAME|restore NAME|history
   help
 
 Run without a command to open the interactive menu.

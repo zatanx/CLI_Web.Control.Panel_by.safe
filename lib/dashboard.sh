@@ -1009,6 +1009,11 @@ dashboard_action() {
     nginx-reload) (($# == 0)) || die 'nginx-reload accepts no arguments.' "$EXIT_INVALID_ARGUMENT"; job_run_in_root_namespace nginx reload ;;
     nginx-restart) (($# == 0)) || die 'nginx-restart accepts no arguments.' "$EXIT_INVALID_ARGUMENT"; SERVERCTL_DEFER_SERVICES="nginx" job_run_in_root_namespace nginx restart ;;
     nginx-backup) (($# == 0)) || die 'nginx-backup accepts no arguments.' "$EXIT_INVALID_ARGUMENT"; job_run_in_root_namespace nginx backup ;;
+    nginx-backup-delete)
+      (($# == 1)) || die 'nginx-backup-delete requires one Nginx backup name.' "$EXIT_INVALID_ARGUMENT"
+      validate_nginx_backup_name "$1" || die 'Invalid Nginx backup name.' "$EXIT_VALIDATION"
+      job_run_in_root_namespace nginx backup-delete "$1"
+      ;;
     nginx-restore)
       (($# == 1)) || die 'nginx-restore requires one Nginx backup name.' "$EXIT_INVALID_ARGUMENT"
       validate_nginx_backup_name "$1" || die 'Invalid Nginx backup name.' "$EXIT_VALIDATION"
