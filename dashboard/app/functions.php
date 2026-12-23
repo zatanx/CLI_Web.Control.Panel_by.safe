@@ -82,7 +82,7 @@ function dashboard_valid_nginx_target(string $type, string $name): bool
 
 function dashboard_command(string $operation, array $arguments = [], bool $assume_yes = false, ?string $stdin_input = null): array
 {
-    $read_operations = ['snapshot', 'websites', 'databases', 'sftp', 'vpn', 'firewall', 'nginx-global', 'nginx-files', 'backups', 'cron', 'cron-status', 'jobs'];
+    $read_operations = ['snapshot', 'websites', 'databases', 'sftp', 'vpn', 'vpn-server', 'firewall', 'nginx-global', 'nginx-files', 'backups', 'cron', 'cron-status', 'jobs'];
     if (!in_array($operation, $read_operations, true) && !in_array($operation, ['extensions', 'logs', 'cron-logs', 'job-log', 'nginx-block-read', 'action'], true)) {
         throw new RuntimeException('Dashboard operation is not allowed.');
     }
@@ -146,6 +146,20 @@ function dashboard_command(string $operation, array $arguments = [], bool $assum
             'vpn-ovpn-autostart' => [2, 2],
             'vpn-ovpn-delete' => [1, 1],
             'vpn-test' => [2, 2],
+            'vpn-srv-wg-configure' => [3, 3],
+            'vpn-srv-wg-start' => [0, 0],
+            'vpn-srv-wg-stop' => [0, 0],
+            'vpn-srv-wg-autostart' => [1, 1],
+            'vpn-srv-wg-peer-add' => [1, 2],
+            'vpn-srv-wg-peer-remove' => [1, 1],
+            'vpn-srv-ts-start' => [3, 3],
+            'vpn-srv-ts-stop' => [0, 0],
+            'vpn-srv-ovpn-configure' => [4, 4],
+            'vpn-srv-ovpn-start' => [0, 0],
+            'vpn-srv-ovpn-stop' => [0, 0],
+            'vpn-srv-ovpn-autostart' => [1, 1],
+            'vpn-srv-ovpn-client-add' => [1, 1],
+            'vpn-srv-ovpn-client-revoke' => [1, 1],
             'backup-all' => [0, 0],
             'backup-delete' => [1, 1],
             'backup-restore' => [1, 1],
@@ -460,6 +474,55 @@ function dashboard_command(string $operation, array $arguments = [], bool $assum
             }
             if (!preg_match('/^[0-9]{1,5}$/', $tport) || (int) $tport < 1 || (int) $tport > 65535) {
                 throw new RuntimeException('Invalid TCP port (1-65535).');
+            }
+        }
+        if ($action === 'vpn-srv-wg-configure' || $action === 'vpn-srv-ovpn-configure') {
+            $shost = (string) ($arguments[1] ?? '');
+            $sport = (string) ($arguments[2] ?? '');
+            $ssub = $action === 'vpn-srv-wg-configure' ? (string) ($arguments[3] ?? '') : (string) ($arguments[4] ?? '');
+            if (!dashboard_valid_site_name($shost) && filter_var($shost, FILTER_VALIDATE_IP) === false) {
+                throw new RuntimeException('Invalid public host or IP address.');
+            }
+            if (!preg_match('/^[0-9]{4,5}$/', $sport) || (int) $sport < 1024 || (int) $sport > 65535) {
+                throw new RuntimeException('VPN Server port must be 1024-65535.');
+            }
+            if ($action === 'vpn-srv-ovpn-configure' && !in_array((string) ($arguments[3] ?? ''), ['udp', 'tcp'], true)) {
+                throw new RuntimeException('OpenVPN Server protocol must be udp or tcp.');
+            }
+            if (!preg_match('/^(10\.[0-9]{1,3}\.[0-9]{1,3}\.0|172\.(1[6-9]|2[0-9]|3[0-1])\.[0-9]{1,3}\.0|192\.168\.[0-9]{1,3}\.0)\/24$/', $ssub)) {
+                throw new RuntimeException('Subnet must be a private RFC1918 /24 network (e.g. 10.88.0.0/24).');
+            }
+        }
+        if (in_array($action, ['vpn-srv-wg-autostart', 'vpn-srv-ovpn-autostart'], true) && !in_array((string) $arguments[1], ['on', 'off'], true)) {
+            throw new RuntimeException('Autostart mode must be on or off.');
+        }
+        if (in_array($action, ['vpn-srv-wg-peer-add', 'vpn-srv-wg-peer-remove', 'vpn-srv-ovpn-client-add', 'vpn-srv-ovpn-client-revoke'], true)) {
+            if (!preg_match('/^[a-z0-9][a-z0-9_-]{0,23}$/', strtolower((string) ($arguments[1] ?? '')))) {
+                throw new RuntimeException('Peer/client name must be 1-24 lowercase letters, digits, hyphens, or underscores.');
+            }
+            if ($action === 'vpn-srv-wg-peer-add' && count($arguments) === 3) {
+                $subs = trim((string) $arguments[2]);
+                if (strlen($subs) > 256 || preg_match('/[\r\n]/', $subs)) {
+                    throw new RuntimeException('Invalid client subnets.');
+                }
+            }
+        }
+        if ($action === 'vpn-srv-ts-start') {
+            $ts_host = strtolower((string) ($arguments[1] ?? ''));
+            $ts_routes = trim((string) ($arguments[2] ?? ''));
+            $ts_flag = (string) ($arguments[3] ?? '');
+            $ts_key = trim(str_replace("\r", '', (string) ($stdin_input ?? '')));
+            if ($ts_flag !== '--auth-key-stdin') {
+                throw new RuntimeException('Invalid Tailscale Hub request.');
+            }
+            if ($ts_host !== '' && !preg_match('/^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/', $ts_host)) {
+                throw new RuntimeException('Invalid Tailscale hostname.');
+            }
+            if (strlen($ts_routes) > 512 || preg_match('/[\r\n]/', $ts_routes)) {
+                throw new RuntimeException('Invalid advertise routes.');
+            }
+            if ($ts_key !== '' && !preg_match('/^tskey-[A-Za-z0-9_-]{12,160}$/', $ts_key)) {
+                throw new RuntimeException('Invalid Tailscale auth key format.');
             }
         }
         if ($action === 'backup-delete' && !preg_match('/^serverctl-[A-Za-z0-9_.-]+\.tar\.gz(?:\.gpg)?$/', (string) $arguments[1])) {

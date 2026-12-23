@@ -220,6 +220,7 @@ vpn_wg_save() {
   shift
   name=${name,,}
   vpn_valid_wg_name "$name" || die 'WireGuard profile name must be 1-11 lowercase letters, digits, hyphens, or underscores.' "$EXIT_VALIDATION"
+  [[ "$name" != server ]] || die 'Profile name "server" is reserved for VPN Server.' "$EXIT_VALIDATION"
   while (($#)); do
     case "$1" in
       --config-file) (($# >= 2)) || die '--config-file requires a path.' "$EXIT_INVALID_ARGUMENT"; cfg_file=$2; shift 2 ;;
@@ -459,6 +460,7 @@ vpn_ovpn_save() {
   shift
   name=${name,,}
   vpn_valid_ovpn_name "$name" || die 'OpenVPN profile name must be 1-21 lowercase letters, digits, hyphens, or underscores.' "$EXIT_VALIDATION"
+  [[ "$name" != server ]] || die 'Profile name "server" is reserved for VPN Server.' "$EXIT_VALIDATION"
   while (($#)); do
     case "$1" in
       --routes) (($# >= 2)) || die '--routes requires CIDRs.' "$EXIT_INVALID_ARGUMENT"; routes=$2; shift 2 ;;
@@ -675,6 +677,7 @@ vpn_json() {
     [[ -f "$file" && ! -L "$file" ]] || continue
     base=$(basename -- "$file" .conf)
     name=${base#wg-}
+    [[ "$name" == server ]] && continue
     vpn_valid_wg_name "$name" || continue
     iface="wg-${name}"
     address=$(awk -F'=' 'tolower($1) ~ /^[[:space:]]*address[[:space:]]*$/ {sub(/^[[:space:]]+/,"",$2); sub(/[[:space:]]+$/,"",$2); print $2; exit}' "$file" 2>/dev/null || true)
@@ -714,6 +717,7 @@ vpn_json() {
     [[ -f "$file" && ! -L "$file" ]] || continue
     base=$(basename -- "$file" .conf)
     name=${base#sc-}
+    [[ "$name" == server ]] && continue
     vpn_valid_ovpn_name "$name" || continue
     endpoint=$(awk 'tolower($1)=="remote" {print $2 ($3 ? ":"$3 : ""); exit}' "$file" 2>/dev/null || true)
     routes=$(sed -n 's/^# serverctl-routes: //p' "$file" | head -1)

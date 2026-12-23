@@ -46,6 +46,8 @@
     let extData = { php_version: '', installed_versions: [], extensions: [] };
     const extSelected = new Set();
     let activeVpnTab = 'wireguard';
+    let vpnSrvCache = null;
+    let lastVpnProfile = { text: '', filename: 'vpn-client.conf' };
 
     const showToast = (message, isError = false) => {
         const toast = qs('[data-toast]');
@@ -101,6 +103,8 @@
         if (event.key === 'Escape' && credsModal && !credsModal.hidden) closeCredsModal();
         const sftpModal = qs('[data-sftp-connect-modal]');
         if (event.key === 'Escape' && sftpModal && !sftpModal.hidden) closeSftpConnectModal();
+        const vpnProfileModal = qs('[data-vpn-profile-modal]');
+        if (event.key === 'Escape' && vpnProfileModal && !vpnProfileModal.hidden) closeVpnProfileModal();
     });
 
     const showCredsModal = (title, credentials) => {
@@ -2430,11 +2434,406 @@
         } finally { if (btn) btn.disabled = false; }
     });
 
+    // --- VPN Server (Private Network Only) ---
+    const vpnProfileModal = qs('[data-vpn-profile-modal]');
+    const closeVpnProfileModal = () => {
+        if (!vpnProfileModal) return;
+        vpnProfileModal.hidden = true;
+        vpnProfileModal.setAttribute('aria-hidden', 'true');
+        lastVpnProfile = { text: '', filename: 'vpn-client.conf' };
+        body.classList.remove('modal-open');
+    };
+    const showVpnProfileModal = (title, configText, filename, qrSvg = '') => {
+        if (!vpnProfileModal || !configText) return;
+        lastVpnProfile = { text: configText, filename: filename || 'vpn-client.conf' };
+        setText('[data-vpn-profile-title]', title);
+        if (qs('[data-vpn-profile-text]')) qs('[data-vpn-profile-text]').value = configText;
+        const dlBtn = qs('[data-vpn-profile-download]');
+        if (dlBtn) dlBtn.textContent = `Download ${lastVpnProfile.filename}`;
+        const qrWrap = qs('[data-vpn-profile-qr-wrap]');
+        const qrImg = qs('[data-vpn-profile-qr]');
+        if (qrWrap && qrImg) {
+            if (qrSvg) { qrImg.src = qrSvg; qrWrap.hidden = false; }
+            else { qrImg.removeAttribute('src'); qrWrap.hidden = true; }
+        }
+        vpnProfileModal.hidden = false;
+        vpnProfileModal.setAttribute('aria-hidden', 'false');
+        body.classList.add('modal-open');
+    };
+    qs('[data-vpn-profile-close]')?.addEventListener('click', closeVpnProfileModal);
+    vpnProfileModal?.addEventListener('click', (event) => { if (event.target === vpnProfileModal) closeVpnProfileModal(); });
+    qs('[data-vpn-profile-copy]')?.addEventListener('click', async () => {
+        if (!lastVpnProfile.text) return;
+        try { await navigator.clipboard.writeText(lastVpnProfile.text); showToast('VPN client config copied.'); }
+        catch { showToast('Unable to copy automatically; please select and copy manually.', true); }
+    });
+    qs('[data-vpn-profile-download]')?.addEventListener('click', () => {
+        if (!lastVpnProfile.text) return;
+        const blob = new Blob([lastVpnProfile.text], { type: 'text/plain;charset=utf-8' });
+        const url = URL.createObjectURL(blob);
+        const link = document.createElement('a');
+        link.href = url;
+        link.download = lastVpnProfile.filename;
+        document.body.appendChild(link);
+        link.click();
+        link.remove();
+        window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+        showToast(`Downloaded ${lastVpnProfile.filename}`);
+    });
+
+    const switchVpnSrvTab = (tab) => {
+        qsa('[data-vpnsrv-tab]').forEach((btn) => {
+            const active = btn.dataset.vpnsrvTab === tab;
+            btn.classList.toggle('button-primary', active);
+            btn.classList.toggle('button-ghost', !active);
+        });
+        qsa('[data-vpnsrv-tab-panel]').forEach((panel) => {
+            panel.hidden = panel.dataset.vpnsrvTabPanel !== tab;
+        });
+    };
+    qsa('[data-vpnsrv-tab]').forEach((btn) => btn.addEventListener('click', () => switchVpnSrvTab(btn.dataset.vpnsrvTab)));
+
+    const renderVpnSrvCard = (provider, installed, running, metaText) => {
+        const badge = qs(`[data-vpnsrv-badge="${provider}"]`);
+        if (badge) {
+            badge.className = `badge ${installed ? (running ? 'badge-ok' : 'badge-info') : ''}`;
+            badge.textContent = installed ? (running ? 'Running' : 'Installed') : 'Not installed';
+        }
+        const stat = qs(`[data-vpnsrv-stat="${provider}"]`);
+        if (stat) stat.textContent = installed ? (running ? 'Running' : 'Stopped') : 'Not installed';
+        const meta = qs(`[data-vpnsrv-meta="${provider}"]`);
+        if (meta && metaText) meta.textContent = metaText;
+        const wrap = qs(`[data-vpnsrv-install-wrap="${provider}"]`);
+        if (wrap) wrap.hidden = installed;
+    };
+
+    const loadVpnServer = async () => {
+        try {
+            const res = await apiGet('vpn-server');
+            const d = res.data || {};
+            vpnSrvCache = d;
+            const wg = d.wireguard || {};
+            const ts = d.tailscale || {};
+            const tsRt = ts.runtime || {};
+            const ovpn = d.openvpn || {};
+
+            const wgRunning = wg.state === 'running';
+            renderVpnSrvCard('wireguard', wg.installed === 'yes', wgRunning,
+                wg.configured === 'yes' ? `${wg.subnet} · UDP ${wg.port} · ${(wg.peers || []).length} peers` : 'Not configured yet');
+
+            const tsRunning = ts.state === 'running';
+            renderVpnSrvCard('tailscale', ts.installed === 'yes', tsRunning,
+                tsRt.ip ? `IP: ${tsRt.ip}${ts.advertise_routes ? ` · Routes: ${ts.advertise_routes}` : ''}` : 'Private mesh hub (no exit node)');
+
+            const ovpnRunning = ovpn.state === 'running';
+            renderVpnSrvCard('openvpn', ovpn.installed === 'yes', ovpnRunning,
+                ovpn.configured === 'yes' ? `${ovpn.subnet} · ${String(ovpn.proto || 'udp').toUpperCase()} ${ovpn.port} · ${(ovpn.clients || []).length} clients` : 'Not configured yet');
+
+            // WireGuard Server section
+            setText('[data-vpnsrv-wg="state"]', wgRunning ? 'Running' : 'Stopped');
+            setText('[data-vpnsrv-wg="autostart"]', wg.autostart === 'yes' ? 'Enabled' : 'Disabled');
+            setText('[data-vpnsrv-wg="server_ip"]', wg.server_ip || '—');
+            setText('[data-vpnsrv-wg="public_key"]', wg.public_key || '—');
+            if (wg.public_host && qs('[data-vpnsrv-wg-host]') && !qs('[data-vpnsrv-wg-host]').value) qs('[data-vpnsrv-wg-host]').value = wg.public_host;
+            if (wg.port && qs('[data-vpnsrv-wg-port]')) qs('[data-vpnsrv-wg-port]').value = String(wg.port);
+            if (wg.subnet && qs('[data-vpnsrv-wg-subnet]')) qs('[data-vpnsrv-wg-subnet]').value = wg.subnet;
+            const wgToggle = qs('[data-vpnsrv-wg-toggle]');
+            if (wgToggle) {
+                wgToggle.textContent = wgRunning ? 'Stop Server' : 'Start Server';
+                wgToggle.className = `button ${wgRunning ? 'button-danger' : 'button-secondary'}`;
+            }
+            const wgBoot = qs('[data-vpnsrv-wg-boot]');
+            if (wgBoot) wgBoot.textContent = wg.autostart === 'yes' ? 'Boot Off' : 'Boot On';
+
+            const wgPeersBody = qs('[data-vpnsrv-wg-peers]');
+            if (wgPeersBody) {
+                const peers = Array.isArray(wg.peers) ? wg.peers : [];
+                wgPeersBody.replaceChildren();
+                if (!peers.length) {
+                    wgPeersBody.innerHTML = '<tr><td colspan="6" class="empty-state">No WireGuard peers configured.</td></tr>';
+                } else {
+                    peers.forEach((p) => {
+                        const row = document.createElement('tr');
+                        const tdN = document.createElement('td'); tdN.textContent = escapeText(p.name);
+                        const tdIp = document.createElement('td'); tdIp.className = 'mono-cell'; tdIp.textContent = escapeText(p.ip);
+                        const tdPk = document.createElement('td'); tdPk.className = 'mono-cell'; tdPk.textContent = escapeText(p.public_key ? `${p.public_key.slice(0, 18)}…` : '—');
+                        const tdSub = document.createElement('td'); tdSub.className = 'mono-cell'; tdSub.textContent = escapeText(p.client_subnets || '—');
+                        const tdCr = document.createElement('td'); tdCr.textContent = escapeText(p.created_at || '—');
+                        const tdAct = document.createElement('td');
+                        const rm = document.createElement('button');
+                        rm.type = 'button'; rm.className = 'button button-danger button-small'; rm.textContent = 'Revoke';
+                        rm.dataset.vpnsrvWgPeerRemove = p.name;
+                        tdAct.appendChild(rm);
+                        row.append(tdN, tdIp, tdPk, tdSub, tdCr, tdAct);
+                        wgPeersBody.appendChild(row);
+                    });
+                }
+            }
+
+            // Tailscale Hub section
+            setText('[data-vpnsrv-ts="state"]', tsRunning ? 'Running (Private Hub)' : (tsRt.state || 'Stopped'));
+            setText('[data-vpnsrv-ts="ip"]', tsRt.ip || '—');
+            setText('[data-vpnsrv-ts="hostname"]', ts.hostname || tsRt.hostname || '—');
+            setText('[data-vpnsrv-ts="routes"]', ts.advertise_routes || 'Mesh only (no advertised subnets)');
+            if (ts.hostname && qs('[data-vpnsrv-ts-hostname]') && !qs('[data-vpnsrv-ts-hostname]').value) qs('[data-vpnsrv-ts-hostname]').value = ts.hostname;
+            if (ts.advertise_routes && qs('[data-vpnsrv-ts-routes]') && !qs('[data-vpnsrv-ts-routes]').value) qs('[data-vpnsrv-ts-routes]').value = ts.advertise_routes;
+
+            const tsPeersBody = qs('[data-vpnsrv-ts-peers]');
+            if (tsPeersBody) {
+                const peers = Array.isArray(tsRt.peers) ? tsRt.peers : [];
+                tsPeersBody.replaceChildren();
+                if (!peers.length) {
+                    tsPeersBody.innerHTML = '<tr><td colspan="4" class="empty-state">No Tailscale peers detected.</td></tr>';
+                } else {
+                    peers.forEach((peer) => {
+                        const row = document.createElement('tr');
+                        const tdH = document.createElement('td'); tdH.textContent = escapeText(peer.hostname || peer.dns_name || '—');
+                        const tdIp = document.createElement('td'); tdIp.className = 'mono-cell'; tdIp.textContent = escapeText(peer.ip || '—');
+                        const tdOs = document.createElement('td'); tdOs.textContent = escapeText(peer.os || '—');
+                        const tdOn = document.createElement('td');
+                        const ob = document.createElement('span'); ob.className = `badge ${peer.online === 'yes' ? 'badge-ok' : ''}`; ob.textContent = peer.online === 'yes' ? 'Online' : 'Offline';
+                        tdOn.appendChild(ob);
+                        row.append(tdH, tdIp, tdOs, tdOn);
+                        tsPeersBody.appendChild(row);
+                    });
+                }
+            }
+
+            // OpenVPN Server section
+            setText('[data-vpnsrv-ovpn="state"]', ovpnRunning ? 'Running' : 'Stopped');
+            setText('[data-vpnsrv-ovpn="autostart"]', ovpn.autostart === 'yes' ? 'Enabled' : 'Disabled');
+            setText('[data-vpnsrv-ovpn="subnet"]', ovpn.subnet || '—');
+            setText('[data-vpnsrv-ovpn="endpoint"]', ovpn.public_host ? `${ovpn.public_host}:${ovpn.port} (${String(ovpn.proto || 'udp').toUpperCase()})` : '—');
+            if (ovpn.public_host && qs('[data-vpnsrv-ovpn-host]') && !qs('[data-vpnsrv-ovpn-host]').value) qs('[data-vpnsrv-ovpn-host]').value = ovpn.public_host;
+            if (ovpn.port && qs('[data-vpnsrv-ovpn-port]')) qs('[data-vpnsrv-ovpn-port]').value = String(ovpn.port);
+            if (ovpn.proto && qs('[data-vpnsrv-ovpn-proto]')) qs('[data-vpnsrv-ovpn-proto]').value = ovpn.proto;
+            if (ovpn.subnet && qs('[data-vpnsrv-ovpn-subnet]')) qs('[data-vpnsrv-ovpn-subnet]').value = ovpn.subnet;
+            const ovpnToggle = qs('[data-vpnsrv-ovpn-toggle]');
+            if (ovpnToggle) {
+                ovpnToggle.textContent = ovpnRunning ? 'Stop Server' : 'Start Server';
+                ovpnToggle.className = `button ${ovpnRunning ? 'button-danger' : 'button-secondary'}`;
+            }
+            const ovpnBoot = qs('[data-vpnsrv-ovpn-boot]');
+            if (ovpnBoot) ovpnBoot.textContent = ovpn.autostart === 'yes' ? 'Boot Off' : 'Boot On';
+
+            const ovpnClientsBody = qs('[data-vpnsrv-ovpn-clients]');
+            if (ovpnClientsBody) {
+                const clients = Array.isArray(ovpn.clients) ? ovpn.clients : [];
+                ovpnClientsBody.replaceChildren();
+                if (!clients.length) {
+                    ovpnClientsBody.innerHTML = '<tr><td colspan="4" class="empty-state">No OpenVPN clients issued.</td></tr>';
+                } else {
+                    clients.forEach((c) => {
+                        const row = document.createElement('tr');
+                        const tdN = document.createElement('td'); tdN.textContent = escapeText(c.name);
+                        const tdS = document.createElement('td'); tdS.className = 'mono-cell'; tdS.textContent = escapeText(c.serial || '—');
+                        const tdCr = document.createElement('td'); tdCr.textContent = escapeText(c.created_at || '—');
+                        const tdAct = document.createElement('td');
+                        const rm = document.createElement('button');
+                        rm.type = 'button'; rm.className = 'button button-danger button-small'; rm.textContent = 'Revoke';
+                        rm.dataset.vpnsrvOvpnClientRevoke = c.name;
+                        tdAct.appendChild(rm);
+                        row.append(tdN, tdS, tdCr, tdAct);
+                        ovpnClientsBody.appendChild(row);
+                    });
+                }
+            }
+        } catch (error) { showToast(error.message, true); }
+    };
+
+    qs('[data-vpnsrv-refresh]')?.addEventListener('click', loadVpnServer);
+
+    qs('[data-vpnsrv-wg-config-form]')?.addEventListener('submit', async (event) => {
+        event.preventDefault();
+        const host = (qs('[data-vpnsrv-wg-host]')?.value || '').trim();
+        const port = (qs('[data-vpnsrv-wg-port]')?.value || '').trim();
+        const subnet = (qs('[data-vpnsrv-wg-subnet]')?.value || '').trim();
+        const confirmRes = await showConfirmModal(`Save WireGuard VPN Server settings (${host}:${port}, subnet ${subnet})?`, true);
+        if (!confirmRes.ok) return;
+        try {
+            await apiPost('vpn-srv-wg-configure', '', true, { host, port, subnet, current_password: confirmRes.password });
+            showToast('WireGuard VPN Server configured.');
+            await loadVpnServer();
+        } catch (error) { showToast(error.message, true); }
+    });
+
+    qs('[data-vpnsrv-wg-toggle]')?.addEventListener('click', async (event) => {
+        const isRunning = vpnSrvCache?.wireguard?.state === 'running';
+        const action = isRunning ? 'vpn-srv-wg-stop' : 'vpn-srv-wg-start';
+        const msg = isRunning
+            ? 'Stop WireGuard VPN Server?'
+            : 'Start WireGuard VPN Server (Private Network only)? Active VPN Clients will be automatically stopped and disabled.';
+        const confirmRes = await showConfirmModal(msg, true);
+        if (!confirmRes.ok) return;
+        const btn = event.currentTarget; btn.disabled = true;
+        try {
+            const res = await apiPost(action, '', true, { current_password: confirmRes.password });
+            showToast(res.output || 'WireGuard VPN Server updated.');
+            await loadVpnServer();
+        } catch (error) { showToast(error.message, true); }
+        finally { btn.disabled = false; }
+    });
+
+    qs('[data-vpnsrv-wg-boot]')?.addEventListener('click', async (event) => {
+        const nextMode = vpnSrvCache?.wireguard?.autostart === 'yes' ? 'off' : 'on';
+        const confirmRes = await showConfirmModal(`Set WireGuard VPN Server boot autostart to ${nextMode}?`, true);
+        if (!confirmRes.ok) return;
+        const btn = event.currentTarget; btn.disabled = true;
+        try {
+            await apiPost('vpn-srv-wg-autostart', '', true, { mode: nextMode, current_password: confirmRes.password });
+            showToast(`WireGuard Server autostart: ${nextMode}.`);
+            await loadVpnServer();
+        } catch (error) { showToast(error.message, true); }
+        finally { btn.disabled = false; }
+    });
+
+    qs('[data-vpnsrv-wg-peer-form]')?.addEventListener('submit', async (event) => {
+        event.preventDefault();
+        const name = (qs('[data-vpnsrv-wg-peer-name]')?.value || '').trim().toLowerCase();
+        const clientSubnets = (qs('[data-vpnsrv-wg-peer-subnets]')?.value || '').trim();
+        if (!name) return;
+        const confirmRes = await showConfirmModal(`Create WireGuard peer "${name}"?`, true);
+        if (!confirmRes.ok) return;
+        const btn = event.target.querySelector('button[type="submit"]');
+        if (btn) btn.disabled = true;
+        try {
+            const res = await apiPost('vpn-srv-wg-peer-add', name, true, { client_subnets: clientSubnets, current_password: confirmRes.password });
+            showToast(`WireGuard peer ${name} created.`);
+            event.target.reset();
+            if (res.client_config) showVpnProfileModal(`WireGuard Client Profile — ${name}`, res.client_config, res.client_filename, res.qr_svg || '');
+            await loadVpnServer();
+        } catch (error) { showToast(error.message, true); }
+        finally { if (btn) btn.disabled = false; }
+    });
+
+    qs('[data-vpnsrv-wg-peers]')?.addEventListener('click', async (event) => {
+        const btn = event.target.closest('button[data-vpnsrv-wg-peer-remove]');
+        if (!btn) return;
+        const name = btn.dataset.vpnsrvWgPeerRemove;
+        const confirmRes = await showConfirmModal(`Revoke and delete WireGuard peer "${name}"?`, true);
+        if (!confirmRes.ok) return;
+        btn.disabled = true;
+        try {
+            await apiPost('vpn-srv-wg-peer-remove', name, true, { current_password: confirmRes.password });
+            showToast(`Peer ${name} revoked.`);
+            await loadVpnServer();
+        } catch (error) { showToast(error.message, true); }
+        finally { btn.disabled = false; }
+    });
+
+    qs('[data-vpnsrv-ts-form]')?.addEventListener('submit', async (event) => {
+        event.preventDefault();
+        const authKey = (qs('[data-vpnsrv-ts-key]')?.value || '').trim();
+        const hostname = (qs('[data-vpnsrv-ts-hostname]')?.value || '').trim().toLowerCase();
+        const routes = (qs('[data-vpnsrv-ts-routes]')?.value || '').trim();
+        const confirmRes = await showConfirmModal('Start Tailscale Private Hub (no exit node)? Active WireGuard & OpenVPN Clients will be automatically stopped and disabled.', true);
+        if (!confirmRes.ok) return;
+        const btn = event.target.querySelector('button[type="submit"]');
+        if (btn) btn.disabled = true;
+        try {
+            await apiPost('vpn-srv-ts-start', '', true, { auth_key: authKey, hostname, vpn_routes: routes, current_password: confirmRes.password });
+            showToast('Tailscale Private Hub started.');
+            if (qs('[data-vpnsrv-ts-key]')) qs('[data-vpnsrv-ts-key]').value = '';
+            await loadVpnServer();
+        } catch (error) { showToast(error.message, true); }
+        finally { if (btn) btn.disabled = false; }
+    });
+
+    qs('[data-vpnsrv-ts-stop]')?.addEventListener('click', async (event) => {
+        const confirmRes = await showConfirmModal('Stop Tailscale Private Hub?', true);
+        if (!confirmRes.ok) return;
+        const btn = event.currentTarget; btn.disabled = true;
+        try {
+            await apiPost('vpn-srv-ts-stop', '', true, { current_password: confirmRes.password });
+            showToast('Tailscale Private Hub stopped.');
+            await loadVpnServer();
+        } catch (error) { showToast(error.message, true); }
+        finally { btn.disabled = false; }
+    });
+
+    qs('[data-vpnsrv-ovpn-config-form]')?.addEventListener('submit', async (event) => {
+        event.preventDefault();
+        const host = (qs('[data-vpnsrv-ovpn-host]')?.value || '').trim();
+        const port = (qs('[data-vpnsrv-ovpn-port]')?.value || '').trim();
+        const protocol = qs('[data-vpnsrv-ovpn-proto]')?.value || 'udp';
+        const subnet = (qs('[data-vpnsrv-ovpn-subnet]')?.value || '').trim();
+        const confirmRes = await showConfirmModal(`Configure OpenVPN Server (${host}:${port}/${protocol}, subnet ${subnet}) and initialize PKI?`, true);
+        if (!confirmRes.ok) return;
+        try {
+            await apiPost('vpn-srv-ovpn-configure', '', true, { host, port, protocol, subnet, current_password: confirmRes.password });
+            showToast('OpenVPN Server configured.');
+            await loadVpnServer();
+        } catch (error) { showToast(error.message, true); }
+    });
+
+    qs('[data-vpnsrv-ovpn-toggle]')?.addEventListener('click', async (event) => {
+        const isRunning = vpnSrvCache?.openvpn?.state === 'running';
+        const action = isRunning ? 'vpn-srv-ovpn-stop' : 'vpn-srv-ovpn-start';
+        const msg = isRunning
+            ? 'Stop OpenVPN Server?'
+            : 'Start OpenVPN Server (Private Network only)? Active VPN Clients will be automatically stopped and disabled.';
+        const confirmRes = await showConfirmModal(msg, true);
+        if (!confirmRes.ok) return;
+        const btn = event.currentTarget; btn.disabled = true;
+        try {
+            const res = await apiPost(action, '', true, { current_password: confirmRes.password });
+            showToast(res.output || 'OpenVPN Server updated.');
+            await loadVpnServer();
+        } catch (error) { showToast(error.message, true); }
+        finally { btn.disabled = false; }
+    });
+
+    qs('[data-vpnsrv-ovpn-boot]')?.addEventListener('click', async (event) => {
+        const nextMode = vpnSrvCache?.openvpn?.autostart === 'yes' ? 'off' : 'on';
+        const confirmRes = await showConfirmModal(`Set OpenVPN Server boot autostart to ${nextMode}?`, true);
+        if (!confirmRes.ok) return;
+        const btn = event.currentTarget; btn.disabled = true;
+        try {
+            await apiPost('vpn-srv-ovpn-autostart', '', true, { mode: nextMode, current_password: confirmRes.password });
+            showToast(`OpenVPN Server autostart: ${nextMode}.`);
+            await loadVpnServer();
+        } catch (error) { showToast(error.message, true); }
+        finally { btn.disabled = false; }
+    });
+
+    qs('[data-vpnsrv-ovpn-client-form]')?.addEventListener('submit', async (event) => {
+        event.preventDefault();
+        const name = (qs('[data-vpnsrv-ovpn-client-name]')?.value || '').trim().toLowerCase();
+        if (!name) return;
+        const confirmRes = await showConfirmModal(`Issue OpenVPN client certificate and inline .ovpn profile for "${name}"?`, true);
+        if (!confirmRes.ok) return;
+        const btn = event.target.querySelector('button[type="submit"]');
+        if (btn) btn.disabled = true;
+        try {
+            const res = await apiPost('vpn-srv-ovpn-client-add', name, true, { current_password: confirmRes.password });
+            showToast(`OpenVPN client ${name} issued.`);
+            event.target.reset();
+            if (res.client_config) showVpnProfileModal(`OpenVPN Client Profile — ${name}`, res.client_config, res.client_filename, '');
+            await loadVpnServer();
+        } catch (error) { showToast(error.message, true); }
+        finally { if (btn) btn.disabled = false; }
+    });
+
+    qs('[data-vpnsrv-ovpn-clients]')?.addEventListener('click', async (event) => {
+        const btn = event.target.closest('button[data-vpnsrv-ovpn-client-revoke]');
+        if (!btn) return;
+        const name = btn.dataset.vpnsrvOvpnClientRevoke;
+        const confirmRes = await showConfirmModal(`Revoke OpenVPN client certificate "${name}" and update CRL?`, true);
+        if (!confirmRes.ok) return;
+        btn.disabled = true;
+        try {
+            await apiPost('vpn-srv-ovpn-client-revoke', name, true, { current_password: confirmRes.password });
+            showToast(`OpenVPN client ${name} revoked.`);
+            await loadVpnServer();
+        } catch (error) { showToast(error.message, true); }
+        finally { btn.disabled = false; }
+    });
+
     // --- Navigation & Generic Action Buttons ---
     const sectionTitles = {
         dashboard: 'Dashboard Overview', websites: 'Websites', nginx: 'Nginx', 'php-fpm': 'PHP-FPM',
         extensions: 'Extensions',
-        mariadb: 'MariaDB', sftp: 'SFTP Users', ssl: 'SSL Certificates', firewall: 'Firewall', vpn: 'VPN Clients',
+        mariadb: 'MariaDB', sftp: 'SFTP Users', ssl: 'SSL Certificates', firewall: 'Firewall', vpn: 'VPN Clients', 'vpn-server': 'VPN Server',
         'bot-protection': 'Bot Protection', logs: 'Logs', cron: 'Cron Jobs', backup: 'Backup',
         updates: 'System Update', jobs: 'Background Jobs', settings: 'Settings',
     };
@@ -2451,6 +2850,7 @@
         if (section === 'sftp') loadSftp();
         if (section === 'firewall') loadFirewall();
         if (section === 'vpn') loadVpn();
+        if (section === 'vpn-server') loadVpnServer();
         if (section === 'backup') loadBackups();
         if (section === 'cron') loadCron();
         if (section === 'jobs') loadJobs();

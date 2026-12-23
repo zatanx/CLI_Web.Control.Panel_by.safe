@@ -1042,6 +1042,25 @@ dashboard_vpn_ovpn_save_from_stdin() {
   return "$rc"
 }
 
+dashboard_vpn_srv_ts_start_from_stdin() {
+  local ts_host=${1:-} routes=${2:-} tmpfile='' key_line='' rc=0
+  IFS= read -r key_line || true
+  key_line=${key_line%$'\r'}
+  local -a args=(vpn-server tailscale start)
+  [[ -n "$ts_host" ]] && args+=(--hostname "$ts_host")
+  [[ -n "$routes" ]] && args+=(--advertise-routes "$routes")
+  if [[ -n "$key_line" ]]; then
+    tmpfile=$(mktemp "$STATE_DIR/.vpn-srv-ts-XXXXXX")
+    chmod 0600 "$tmpfile"
+    printf '%s\n' "$key_line" > "$tmpfile"
+    unset key_line
+    args+=(--auth-key-file "$tmpfile")
+  fi
+  if job_run_in_root_namespace "${args[@]}"; then rc=0; else rc=$?; fi
+  [[ -n "$tmpfile" ]] && rm -f -- "$tmpfile"
+  return "$rc"
+}
+
 dashboard_firewall_remove_safe() {
   local number=${1:-} dashboard_port ufw_numbered rule_line
   [[ "$number" =~ ^[1-9][0-9]*$ ]] || die 'Invalid UFW rule number.' "$EXIT_VALIDATION"
@@ -1125,6 +1144,27 @@ dashboard_action() {
     vpn-ovpn-autostart) (($# == 2)) || die 'vpn-ovpn-autostart requires NAME <on|off>.' "$EXIT_INVALID_ARGUMENT"; job_run_in_root_namespace vpn openvpn autostart "$1" "$2" ;;
     vpn-ovpn-delete) (($# == 1)) || die 'vpn-ovpn-delete requires NAME.' "$EXIT_INVALID_ARGUMENT"; job_run_in_root_namespace vpn openvpn delete "$1" ;;
     vpn-test) (($# == 2)) || die 'vpn-test requires HOST PORT.' "$EXIT_INVALID_ARGUMENT"; vpn_test_connection "$1" "$2" ;;
+    vpn-srv-wg-configure) (($# == 3)) || die 'vpn-srv-wg-configure requires HOST PORT SUBNET.' "$EXIT_INVALID_ARGUMENT"; job_run_in_root_namespace vpn-server wg configure "$1" "$2" "$3" ;;
+    vpn-srv-wg-start) (($# == 0)) || die 'vpn-srv-wg-start accepts no arguments.' "$EXIT_INVALID_ARGUMENT"; job_run_in_root_namespace vpn-server wg start ;;
+    vpn-srv-wg-stop) (($# == 0)) || die 'vpn-srv-wg-stop accepts no arguments.' "$EXIT_INVALID_ARGUMENT"; job_run_in_root_namespace vpn-server wg stop ;;
+    vpn-srv-wg-autostart) (($# == 1)) || die 'vpn-srv-wg-autostart requires on or off.' "$EXIT_INVALID_ARGUMENT"; job_run_in_root_namespace vpn-server wg autostart "$1" ;;
+    vpn-srv-wg-peer-add)
+      (($# >= 1 && $# <= 2)) || die 'vpn-srv-wg-peer-add requires NAME [SUBNETS].' "$EXIT_INVALID_ARGUMENT"
+      if (($# == 2)) && [[ -n "$2" ]]; then job_run_in_root_namespace vpn-server wg peer-add "$1" "$2"
+      else job_run_in_root_namespace vpn-server wg peer-add "$1"; fi
+      ;;
+    vpn-srv-wg-peer-remove) (($# == 1)) || die 'vpn-srv-wg-peer-remove requires NAME.' "$EXIT_INVALID_ARGUMENT"; job_run_in_root_namespace vpn-server wg peer-remove "$1" ;;
+    vpn-srv-ts-start)
+      [[ "$#" -eq 3 && "${3:-}" == --auth-key-stdin ]] || die 'vpn-srv-ts-start requires HOSTNAME ROUTES --auth-key-stdin.' "$EXIT_INVALID_ARGUMENT"
+      dashboard_vpn_srv_ts_start_from_stdin "$1" "$2"
+      ;;
+    vpn-srv-ts-stop) (($# == 0)) || die 'vpn-srv-ts-stop accepts no arguments.' "$EXIT_INVALID_ARGUMENT"; job_run_in_root_namespace vpn-server tailscale stop ;;
+    vpn-srv-ovpn-configure) (($# == 4)) || die 'vpn-srv-ovpn-configure requires HOST PORT PROTO SUBNET.' "$EXIT_INVALID_ARGUMENT"; job_run_in_root_namespace vpn-server openvpn configure "$1" "$2" "$3" "$4" ;;
+    vpn-srv-ovpn-start) (($# == 0)) || die 'vpn-srv-ovpn-start accepts no arguments.' "$EXIT_INVALID_ARGUMENT"; job_run_in_root_namespace vpn-server openvpn start ;;
+    vpn-srv-ovpn-stop) (($# == 0)) || die 'vpn-srv-ovpn-stop accepts no arguments.' "$EXIT_INVALID_ARGUMENT"; job_run_in_root_namespace vpn-server openvpn stop ;;
+    vpn-srv-ovpn-autostart) (($# == 1)) || die 'vpn-srv-ovpn-autostart requires on or off.' "$EXIT_INVALID_ARGUMENT"; job_run_in_root_namespace vpn-server openvpn autostart "$1" ;;
+    vpn-srv-ovpn-client-add) (($# == 1)) || die 'vpn-srv-ovpn-client-add requires NAME.' "$EXIT_INVALID_ARGUMENT"; job_run_in_root_namespace vpn-server openvpn client-add "$1" ;;
+    vpn-srv-ovpn-client-revoke) (($# == 1)) || die 'vpn-srv-ovpn-client-revoke requires NAME.' "$EXIT_INVALID_ARGUMENT"; job_run_in_root_namespace vpn-server openvpn client-revoke "$1" ;;
     backup-all) (($# == 0)) || die 'backup-all accepts no arguments.' "$EXIT_INVALID_ARGUMENT"; job_enqueue backup-all ;;
     backup-restore)
       (($# == 1)) || die 'backup-restore requires one archive name.' "$EXIT_INVALID_ARGUMENT"
@@ -1563,6 +1603,7 @@ cmd_dashboard() {
     sftp) (($# == 0)) || die 'dashboard sftp accepts no arguments.' "$EXIT_INVALID_ARGUMENT"; dashboard_sftp ;;
     extensions) (($# <= 1)) || die 'dashboard extensions accepts at most one PHP version.' "$EXIT_INVALID_ARGUMENT"; extensions_json "$@" ;;
     vpn) (($# == 0)) || die 'dashboard vpn accepts no arguments.' "$EXIT_INVALID_ARGUMENT"; vpn_json ;;
+    vpn-server) (($# == 0)) || die 'dashboard vpn-server accepts no arguments.' "$EXIT_INVALID_ARGUMENT"; vpn_srv_json ;;
     firewall) (($# == 0)) || die 'dashboard firewall accepts no arguments.' "$EXIT_INVALID_ARGUMENT"; dashboard_firewall ;;
     nginx-global) (($# == 0)) || die 'dashboard nginx-global accepts no arguments.' "$EXIT_INVALID_ARGUMENT"; dashboard_nginx_global ;;
     nginx-files) (($# == 0)) || die 'dashboard nginx-files accepts no arguments.' "$EXIT_INVALID_ARGUMENT"; dashboard_nginx_files ;;

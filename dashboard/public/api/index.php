@@ -11,7 +11,7 @@ $resource = (string) ($_GET['resource'] ?? 'snapshot');
 
 if ($_SERVER['REQUEST_METHOD'] === 'GET') {
     try {
-        $direct_resources = ['snapshot', 'websites', 'databases', 'sftp', 'vpn', 'firewall', 'nginx-global', 'nginx-files', 'backups', 'cron', 'cron-status', 'jobs'];
+        $direct_resources = ['snapshot', 'websites', 'databases', 'sftp', 'vpn', 'vpn-server', 'firewall', 'nginx-global', 'nginx-files', 'backups', 'cron', 'cron-status', 'jobs'];
         if (in_array($resource, $direct_resources, true)) {
             dashboard_json_response(dashboard_json_command($resource));
         }
@@ -117,6 +117,9 @@ $requires_confirmation = in_array($action, [
     'vpn-install', 'vpn-wg-save', 'vpn-wg-up', 'vpn-wg-down', 'vpn-wg-autostart', 'vpn-wg-delete',
     'vpn-ts-up', 'vpn-ts-down', 'vpn-ts-logout',
     'vpn-ovpn-save', 'vpn-ovpn-up', 'vpn-ovpn-down', 'vpn-ovpn-autostart', 'vpn-ovpn-delete',
+    'vpn-srv-wg-configure', 'vpn-srv-wg-start', 'vpn-srv-wg-stop', 'vpn-srv-wg-autostart', 'vpn-srv-wg-peer-add', 'vpn-srv-wg-peer-remove',
+    'vpn-srv-ts-start', 'vpn-srv-ts-stop',
+    'vpn-srv-ovpn-configure', 'vpn-srv-ovpn-start', 'vpn-srv-ovpn-stop', 'vpn-srv-ovpn-autostart', 'vpn-srv-ovpn-client-add', 'vpn-srv-ovpn-client-revoke',
     'backup-all', 'backup-delete', 'backup-restore',
     'website-add', 'website-root', 'website-remove', 'website-php-set', 'website-php-config', 'website-csp-set', 'website-nginx-set', 'website-access-set',
     'php-fpm-reload', 'php-fpm-restart', 'ext-install', 'ext-remove',
@@ -151,6 +154,9 @@ $requires_reauth = in_array($action, [
     'vpn-install', 'vpn-wg-save', 'vpn-wg-up', 'vpn-wg-down', 'vpn-wg-autostart', 'vpn-wg-delete',
     'vpn-ts-up', 'vpn-ts-down', 'vpn-ts-logout',
     'vpn-ovpn-save', 'vpn-ovpn-up', 'vpn-ovpn-down', 'vpn-ovpn-autostart', 'vpn-ovpn-delete',
+    'vpn-srv-wg-configure', 'vpn-srv-wg-start', 'vpn-srv-wg-stop', 'vpn-srv-wg-autostart', 'vpn-srv-wg-peer-add', 'vpn-srv-wg-peer-remove',
+    'vpn-srv-ts-start', 'vpn-srv-ts-stop',
+    'vpn-srv-ovpn-configure', 'vpn-srv-ovpn-start', 'vpn-srv-ovpn-stop', 'vpn-srv-ovpn-autostart', 'vpn-srv-ovpn-client-add', 'vpn-srv-ovpn-client-revoke',
 ], true) || ($action === 'dashboard-config-set' && $key_param === 'read-only')
   || ($cron_target_is_system || (in_array($action, ['cron-enable', 'cron-disable', 'cron-run', 'cron-delete'], true) && (string) ($_POST['job_type'] ?? '') === 'system'));
 
@@ -198,6 +204,8 @@ $vpn_accept_routes_param = trim((string) ($_POST['accept_routes'] ?? 'yes'));
 $vpn_username_param = trim((string) ($_POST['vpn_username'] ?? ''));
 $vpn_password_param = (string) ($_POST['vpn_password'] ?? '');
 $vpn_host_param = trim((string) ($_POST['host'] ?? ''));
+$vpn_subnet_param = trim((string) ($_POST['subnet'] ?? ''));
+$vpn_client_subnets_param = trim((string) ($_POST['client_subnets'] ?? ''));
 
 $stdin_input = null;
 $cli_action = $action;
@@ -279,6 +287,20 @@ try {
             'vpn-ovpn-autostart' => ['vpn-ovpn-autostart', strtolower($target), $mode_param],
             'vpn-ovpn-delete' => ['vpn-ovpn-delete', strtolower($target)],
             'vpn-test' => ['vpn-test', $vpn_host_param, $port_param],
+            'vpn-srv-wg-configure' => ['vpn-srv-wg-configure', $vpn_host_param, $port_param, $vpn_subnet_param],
+            'vpn-srv-wg-start' => ['vpn-srv-wg-start'],
+            'vpn-srv-wg-stop' => ['vpn-srv-wg-stop'],
+            'vpn-srv-wg-autostart' => ['vpn-srv-wg-autostart', $mode_param],
+            'vpn-srv-wg-peer-add' => $vpn_client_subnets_param !== '' ? ['vpn-srv-wg-peer-add', strtolower($target), $vpn_client_subnets_param] : ['vpn-srv-wg-peer-add', strtolower($target)],
+            'vpn-srv-wg-peer-remove' => ['vpn-srv-wg-peer-remove', strtolower($target)],
+            'vpn-srv-ts-start' => ['vpn-srv-ts-start', $vpn_hostname_param, $vpn_routes_param, '--auth-key-stdin'],
+            'vpn-srv-ts-stop' => ['vpn-srv-ts-stop'],
+            'vpn-srv-ovpn-configure' => ['vpn-srv-ovpn-configure', $vpn_host_param, $port_param, $protocol_param, $vpn_subnet_param],
+            'vpn-srv-ovpn-start' => ['vpn-srv-ovpn-start'],
+            'vpn-srv-ovpn-stop' => ['vpn-srv-ovpn-stop'],
+            'vpn-srv-ovpn-autostart' => ['vpn-srv-ovpn-autostart', $mode_param],
+            'vpn-srv-ovpn-client-add' => ['vpn-srv-ovpn-client-add', strtolower($target)],
+            'vpn-srv-ovpn-client-revoke' => ['vpn-srv-ovpn-client-revoke', strtolower($target)],
             'sftp-password-set' => ['sftp-password-set', $target, '--password-stdin'],
             'sftp-auth-mode' => ['sftp-auth-mode', $target, $mode_param],
             'sftp-key-add' => ['sftp-key-add', $target, $label_param, '--key-stdin'],
@@ -323,6 +345,13 @@ try {
             $audit_target = 'sc-' . strtolower($target);
         } elseif ($action === 'vpn-test') {
             $audit_target = $vpn_host_param . ':' . $port_param;
+        } elseif ($action === 'vpn-srv-wg-configure') {
+            $audit_target = $vpn_host_param . ':' . $port_param . '@' . $vpn_subnet_param;
+        } elseif ($action === 'vpn-srv-ovpn-configure') {
+            $audit_target = $vpn_host_param . ':' . $port_param . '/' . $protocol_param . '@' . $vpn_subnet_param;
+        } elseif ($action === 'vpn-srv-ts-start') {
+            $stdin_input = $vpn_auth_key_param;
+            $audit_target = 'ts-hub:' . ($vpn_routes_param !== '' ? $vpn_routes_param : 'mesh');
         } elseif ($action === 'nginx-block-test' || $action === 'nginx-block-save') {
             $stdin_input = $block_content;
             $audit_target = $block_type . '/' . ($block_type === 'main' ? 'nginx.conf' : $block_name);
@@ -387,6 +416,22 @@ try {
         }
         if ($creds !== [] && ($action !== 'sftp-user-add' || isset($creds['Password']))) {
             $response['credentials'] = $creds;
+        }
+    }
+    if (in_array($action, ['vpn-srv-wg-peer-add', 'vpn-srv-ovpn-client-add'], true)) {
+        if (preg_match('/---BEGIN-VPN-CLIENT-CONFIG---\r?\n(.*?)\r?\n---END-VPN-CLIENT-CONFIG---/s', $stdout, $cfgm)) {
+            $client_cfg = trim($cfgm[1]) . "\n";
+            $response['client_config'] = $client_cfg;
+            $safe_peer = preg_replace('/[^a-z0-9_-]/', '_', strtolower($target)) ?: 'client';
+            $response['client_filename'] = $action === 'vpn-srv-wg-peer-add' ? ('wg-' . $safe_peer . '.conf') : ($safe_peer . '.ovpn');
+            if ($action === 'vpn-srv-wg-peer-add') {
+                try {
+                    $response['qr_svg'] = dashboard_qr_svg_data_uri($client_cfg);
+                } catch (Throwable) {
+                    $response['qr_svg'] = '';
+                }
+            }
+            $response['output'] = trim(preg_replace('/---BEGIN-VPN-CLIENT-CONFIG---.*?---END-VPN-CLIENT-CONFIG---/s', '', $stdout) ?? '');
         }
     }
     dashboard_json_response($response);

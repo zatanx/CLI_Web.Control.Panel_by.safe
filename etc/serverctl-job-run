@@ -11,7 +11,7 @@ if [[ ${EUID:-$(id -u)} -ne 0 ]]; then
 fi
 
 LIB_DIR=/opt/serverctl/lib
-for library in common validators registry render website php extensions ssl database backup sftp security nginx system cron jobs vpn dashboard; do
+for library in common validators registry render website php extensions ssl database backup sftp security nginx system cron jobs vpn vpn_server dashboard; do
   # shellcheck source=/dev/null
   source "$LIB_DIR/$library.sh"
 done

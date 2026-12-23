@@ -18,7 +18,7 @@ else
   LIB_DIR="/opt/serverctl/lib"
 fi
 
-for library in common validators registry render website php extensions ssl database backup sftp security nginx system cron jobs vpn dashboard menu; do
+for library in common validators registry render website php extensions ssl database backup sftp security nginx system cron jobs vpn vpn_server dashboard menu; do
   # shellcheck source=/dev/null
   source "$LIB_DIR/$library.sh"
 done
@@ -76,10 +76,11 @@ Commands:
   security status|scan|ports|permissions|php-scan|suid|services|updates|audit|ssh [status|harden]
   firewall status|list|add|remove|reload
   vpn status|install <wireguard|tailscale|openvpn>|wg|tailscale|openvpn|test HOST PORT
+  vpn-server status|wg|tailscale|openvpn
   update serverctl|check|security|all
   update history|health|reboot-status
   version                              Show serverctl version
-  dashboard status|snapshot|websites|databases|sftp|extensions|vpn|firewall|nginx-global|nginx-files|backups
+  dashboard status|snapshot|websites|databases|sftp|extensions|vpn|vpn-server|firewall|nginx-global|nginx-files|backups
   dashboard cron|cron-status|cron-logs|jobs|job-log
   dashboard bot-protection status|set PROVIDER SITE_KEY <--secret SECRET|--secret-stdin>
   dashboard 2fa status|reset
@@ -139,6 +140,7 @@ main() {
     security) cmd_security "$@" ;;
     firewall) cmd_firewall "$@" ;;
     vpn) cmd_vpn "$@" ;;
+    vpn-server) cmd_vpn_server "$@" ;;
     update) cmd_update "$@" ;;
     dashboard) cmd_dashboard "$@" ;;
     cron) cmd_cron "$@" ;;
