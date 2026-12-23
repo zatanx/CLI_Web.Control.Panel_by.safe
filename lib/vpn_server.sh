@@ -841,6 +841,80 @@ vpn_srv_ts_state() {
   printf stopped
 }
 
+vpn_srv_is_public_ipv4() {
+  local ip=${1:-} o1 o2
+  [[ "$ip" != *:* ]] && validate_ip "$ip" || return 1
+  IFS=. read -r o1 o2 _ <<< "$ip"
+  ((10#$o1 == 0 || 10#$o1 == 10 || 10#$o1 == 127)) && return 1
+  ((10#$o1 == 169 && 10#$o2 == 254)) && return 1
+  ((10#$o1 == 172 && 10#$o2 >= 16 && 10#$o2 <= 31)) && return 1
+  ((10#$o1 == 192 && 10#$o2 == 168)) && return 1
+  ((10#$o1 == 100 && 10#$o2 >= 64 && 10#$o2 <= 127)) && return 1
+  ((10#$o1 >= 224)) && return 1
+  return 0
+}
+
+vpn_srv_detect_public_host() {
+  local iface ip lan_fallback='' dash_domain='' cache_file now mtime cached='' ext_ip=''
+  if [[ "$SERVERCTL_TEST_MODE" == 1 ]]; then
+    printf '203.0.113.10\n'
+    return 0
+  fi
+
+  # 1) Direct public IPv4 on a physical/primary network interface (fastest)
+  if has_command ip; then
+    while read -r _ iface _ ip _; do
+      ip=${ip%%/*}
+      case "$iface" in
+        lo|wg*|tun*|tap*|tailscale*|docker*|br-*|veth*) continue ;;
+      esac
+      if vpn_srv_is_public_ipv4 "$ip"; then
+        printf '%s\n' "$ip"
+        return 0
+      fi
+      [[ -z "$lan_fallback" ]] && validate_ip "$ip" && [[ "$ip" != *:* ]] && lan_fallback=$ip
+    done < <(ip -4 -o addr show scope global 2>/dev/null || true)
+  fi
+
+  # 2) Public Dashboard domain if configured (useful on Cloud NAT VMs)
+  if [[ -f "$DASHBOARD_CONFIG_FILE" ]]; then
+    dash_domain=$(record_get "$DASHBOARD_CONFIG_FILE" DASHBOARD_DOMAIN 2>/dev/null || true)
+    dash_domain=${dash_domain,,}
+    if [[ -n "$dash_domain" ]] && validate_domain "$dash_domain"; then
+      printf '%s\n' "$dash_domain"
+      return 0
+    fi
+  fi
+
+  # 3) Cached or quick external IPv4 lookup (for Cloud NAT VMs without a domain)
+  cache_file="$(vpn_srv_state_dir)/.detected-public-ip"
+  now=$(date +%s)
+  if [[ -f "$cache_file" ]]; then
+    mtime=$(stat -c %Y -- "$cache_file" 2>/dev/null || printf 0)
+    if ((now - mtime < 600)); then
+      IFS= read -r cached < "$cache_file" || true
+      if vpn_srv_is_public_ipv4 "$cached"; then
+        printf '%s\n' "$cached"
+        return 0
+      fi
+    fi
+  fi
+  if has_command curl; then
+    ext_ip=$(curl -4 -fsS --max-time 2 https://api.ipify.org 2>/dev/null || curl -4 -fsS --max-time 2 https://ifconfig.me/ip 2>/dev/null || true)
+    ext_ip=${ext_ip//[[:space:]]/}
+    if vpn_srv_is_public_ipv4 "$ext_ip"; then
+      mkdir -p -- "$(vpn_srv_state_dir)" 2>/dev/null || true
+      printf '%s\n' "$ext_ip" > "$cache_file" 2>/dev/null || true
+      chmod 0640 "$cache_file" 2>/dev/null || true
+      printf '%s\n' "$ext_ip"
+      return 0
+    fi
+  fi
+
+  # 4) Fallback to primary LAN IPv4 (for private/internal servers)
+  printf '%s\n' "$lan_fallback"
+}
+
 vpn_srv_json() {
   require_root
   local wg_installed=no ts_installed=no ovpn_installed=no
@@ -888,11 +962,12 @@ vpn_srv_json() {
     [[ "$(systemctl is-enabled openvpn-server@sc-server 2>/dev/null || true)" == enabled ]] && ovpn_autostart=yes
   fi
 
-  local any_active=no
+  local any_active=no detected_host=''
   [[ "$wg_state" == running || "$ts_state" == running || "$ovpn_state" == running ]] && any_active=yes
+  detected_host=$(vpn_srv_detect_public_host || true)
 
-  printf '{"status":"success","data":{"any_active":%s,"wireguard":{"installed":%s,"configured":%s,"state":%s,"autostart":%s,"public_host":%s,"port":%s,"subnet":%s,"server_ip":%s,"public_key":%s,"peers":[' \
-    "$(dashboard_json_string "$any_active")" "$(dashboard_json_string "$wg_installed")" "$(dashboard_json_string "$wg_configured")" \
+  printf '{"status":"success","data":{"any_active":%s,"detected_host":%s,"wireguard":{"installed":%s,"configured":%s,"state":%s,"autostart":%s,"public_host":%s,"port":%s,"subnet":%s,"server_ip":%s,"public_key":%s,"peers":[' \
+    "$(dashboard_json_string "$any_active")" "$(dashboard_json_string "$detected_host")" "$(dashboard_json_string "$wg_installed")" "$(dashboard_json_string "$wg_configured")" \
     "$(dashboard_json_string "$wg_state")" "$(dashboard_json_string "$wg_autostart")" \
     "$(dashboard_json_string "$wg_host")" "$(dashboard_json_number "$wg_port")" "$(dashboard_json_string "$wg_subnet")" \
     "$(dashboard_json_string "$wg_srv_ip")" "$(dashboard_json_string "$wg_pub")"

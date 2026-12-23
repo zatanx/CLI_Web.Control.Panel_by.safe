@@ -158,186 +158,6 @@ $read_only = dashboard_config('DASHBOARD_READ_ONLY', '0') === '1';
                 </section>
             </section>
 
-            <section class="dashboard-section" data-panel="vpn-server">
-                <div class="section-heading">
-                    <div>
-                        <h2>VPN Server</h2>
-                        <p class="muted">Private Network ONLY (no internet NAT / no exit node). Starting any VPN Server automatically stops &amp; disables active VPN Clients to prevent routing conflicts.</p>
-                    </div>
-                    <button class="button button-ghost" type="button" data-vpnsrv-refresh>Refresh</button>
-                </div>
-
-                <div class="status-grid vpn-summary-grid">
-                    <article class="status-card summary-card">
-                        <div class="card-top"><span>WireGuard Server</span><span class="badge" data-vpnsrv-badge="wireguard">—</span></div>
-                        <strong data-vpnsrv-stat="wireguard">Stopped</strong>
-                        <small data-vpnsrv-meta="wireguard">Private subnet · UDP</small>
-                        <div class="button-row" data-vpnsrv-install-wrap="wireguard" hidden>
-                            <button class="button button-primary button-small" type="button" data-vpn-install="wireguard">Install WireGuard</button>
-                        </div>
-                    </article>
-                    <article class="status-card summary-card">
-                        <div class="card-top"><span>Tailscale Hub</span><span class="badge" data-vpnsrv-badge="tailscale">—</span></div>
-                        <strong data-vpnsrv-stat="tailscale">Stopped</strong>
-                        <small data-vpnsrv-meta="tailscale">Private mesh hub (no exit node)</small>
-                        <div class="button-row" data-vpnsrv-install-wrap="tailscale" hidden>
-                            <button class="button button-primary button-small" type="button" data-vpn-install="tailscale">Install Tailscale</button>
-                        </div>
-                    </article>
-                    <article class="status-card summary-card">
-                        <div class="card-top"><span>OpenVPN Server</span><span class="badge" data-vpnsrv-badge="openvpn">—</span></div>
-                        <strong data-vpnsrv-stat="openvpn">Stopped</strong>
-                        <small data-vpnsrv-meta="openvpn">ECDSA PKI + tls-crypt · Private</small>
-                        <div class="button-row" data-vpnsrv-install-wrap="openvpn" hidden>
-                            <button class="button button-primary button-small" type="button" data-vpn-install="openvpn">Install OpenVPN</button>
-                        </div>
-                    </article>
-                </div>
-
-                <div class="vpn-tabs" role="tablist">
-                    <button class="button button-primary" type="button" data-vpnsrv-tab="wireguard">WireGuard Server</button>
-                    <button class="button button-ghost" type="button" data-vpnsrv-tab="tailscale">Tailscale Hub</button>
-                    <button class="button button-ghost" type="button" data-vpnsrv-tab="openvpn">OpenVPN Server</button>
-                </div>
-
-                <div data-vpnsrv-tab-panel="wireguard">
-                    <div class="two-column">
-                        <section class="panel">
-                            <h3>WireGuard Server Settings</h3>
-                            <p class="muted">Private Network only: clients receive split-tunnel <code>AllowedIPs = subnet</code> (no internet gateway). Starting automatically disables VPN Clients.</p>
-                            <dl class="info-list section-spacer-sm">
-                                <div><dt>Status</dt><dd data-vpnsrv-wg="state">—</dd></div>
-                                <div><dt>Boot Autostart</dt><dd data-vpnsrv-wg="autostart">—</dd></div>
-                                <div><dt>Server VPN IP</dt><dd class="mono-cell" data-vpnsrv-wg="server_ip">—</dd></div>
-                                <div><dt>Public Key</dt><dd class="mono-cell" data-vpnsrv-wg="public_key">—</dd></div>
-                            </dl>
-                            <form class="stack-form section-spacer" data-vpnsrv-wg-config-form>
-                                <label>Server Public IP or Domain (Endpoint for clients)
-                                    <input type="text" data-vpnsrv-wg-host maxlength="253" required placeholder="203.0.113.10 or vpn.example.com">
-                                </label>
-                                <div class="sftp-connect-grid">
-                                    <label>UDP Port (1024–65535)
-                                        <input type="number" min="1024" max="65535" data-vpnsrv-wg-port required value="51820">
-                                    </label>
-                                    <label>Private Subnet (/24)
-                                        <input type="text" data-vpnsrv-wg-subnet required value="10.88.0.0/24" placeholder="10.88.0.0/24">
-                                    </label>
-                                </div>
-                                <div class="button-row">
-                                    <button class="button button-primary" type="submit">Save Server Config</button>
-                                    <button class="button button-secondary" type="button" data-vpnsrv-wg-toggle>Start Server</button>
-                                    <button class="button button-ghost" type="button" data-vpnsrv-wg-boot>Boot On</button>
-                                </div>
-                            </form>
-                        </section>
-                        <section class="panel">
-                            <h3>Add WireGuard Client Peer</h3>
-                            <p class="muted">Generates an isolated client keypair and PSK. Private key is shown once (download <code>.conf</code> or scan QR code) and never stored on the server.</p>
-                            <form class="stack-form section-spacer-sm" data-vpnsrv-wg-peer-form>
-                                <label>Peer Name (1–24 chars: a-z, 0-9, _, -)
-                                    <input type="text" data-vpnsrv-wg-peer-name maxlength="24" pattern="[a-zA-Z0-9][a-zA-Z0-9_-]{0,23}" required placeholder="e.g. office-mssql, synology, laptop">
-                                </label>
-                                <label>Client LAN Subnets behind this peer (optional)
-                                    <input type="text" data-vpnsrv-wg-peer-subnets maxlength="256" placeholder="Optional: e.g. 192.168.1.0/24 (for office LAN)">
-                                </label>
-                                <div><button class="button button-primary" type="submit">Create Peer &amp; Generate Config</button></div>
-                            </form>
-                        </section>
-                    </div>
-                    <section class="panel section-spacer">
-                        <div class="panel-heading"><div><h3>Authorized WireGuard Peers</h3><p class="muted">Revoking a peer removes access immediately.</p></div></div>
-                        <div class="table-wrap"><table><thead><tr><th>Peer Name</th><th>VPN IP</th><th>Public Key</th><th>Routed Subnets</th><th>Created</th><th>Actions</th></tr></thead><tbody data-vpnsrv-wg-peers><tr><td colspan="6" class="empty-state">No WireGuard peers configured.</td></tr></tbody></table></div>
-                    </section>
-                </div>
-
-                <div data-vpnsrv-tab-panel="tailscale" hidden>
-                    <div class="two-column">
-                        <section class="panel">
-                            <h3>Tailscale Private Hub</h3>
-                            <p class="muted">Runs Tailscale as a Private Mesh Hub / Subnet Router (<code>--advertise-exit-node=false</code> enforced). Starting automatically stops WireGuard &amp; OpenVPN Clients.</p>
-                            <dl class="info-list section-spacer-sm">
-                                <div><dt>Hub State</dt><dd data-vpnsrv-ts="state">—</dd></div>
-                                <div><dt>Tailscale IP</dt><dd class="mono-cell" data-vpnsrv-ts="ip">—</dd></div>
-                                <div><dt>Hostname</dt><dd data-vpnsrv-ts="hostname">—</dd></div>
-                                <div><dt>Advertised Routes</dt><dd class="mono-cell" data-vpnsrv-ts="routes">—</dd></div>
-                            </dl>
-                            <form class="stack-form section-spacer" data-vpnsrv-ts-form>
-                                <label>Auth Key (optional if already logged in)
-                                    <input type="password" data-vpnsrv-ts-key maxlength="160" autocomplete="off" placeholder="tskey-auth-...">
-                                </label>
-                                <label>Hub Hostname (optional)
-                                    <input type="text" data-vpnsrv-ts-hostname maxlength="63" placeholder="vpn-hub">
-                                </label>
-                                <label>Advertised Private Subnets (optional, comma-separated CIDRs)
-                                    <input type="text" data-vpnsrv-ts-routes maxlength="512" placeholder="Optional: e.g. 10.88.0.0/24">
-                                </label>
-                                <div class="button-row">
-                                    <button class="button button-primary" type="submit">Start Private Hub</button>
-                                    <button class="button button-danger" type="button" data-vpnsrv-ts-stop>Stop Hub</button>
-                                </div>
-                            </form>
-                        </section>
-                        <section class="panel">
-                            <div class="panel-heading"><div><h3>Connected Tailscale Peers</h3><p class="muted">Approve any advertised subnet routes in the Tailscale Admin Console.</p></div></div>
-                            <div class="table-wrap"><table><thead><tr><th>Hostname</th><th>Tailscale IP</th><th>OS</th><th>Status</th></tr></thead><tbody data-vpnsrv-ts-peers><tr><td colspan="4" class="empty-state">No Tailscale peers detected.</td></tr></tbody></table></div>
-                        </section>
-                    </div>
-                </div>
-
-                <div data-vpnsrv-tab-panel="openvpn" hidden>
-                    <div class="two-column">
-                        <section class="panel">
-                            <h3>OpenVPN Server Settings</h3>
-                            <p class="muted">Private Network only: uses ECDSA P-256 PKI + <code>tls-crypt</code> + CRL revocation with <code>client-to-client</code> and no internet NAT. Starting automatically disables VPN Clients.</p>
-                            <dl class="info-list section-spacer-sm">
-                                <div><dt>Status</dt><dd data-vpnsrv-ovpn="state">—</dd></div>
-                                <div><dt>Boot Autostart</dt><dd data-vpnsrv-ovpn="autostart">—</dd></div>
-                                <div><dt>Subnet</dt><dd class="mono-cell" data-vpnsrv-ovpn="subnet">—</dd></div>
-                                <div><dt>Endpoint</dt><dd class="mono-cell" data-vpnsrv-ovpn="endpoint">—</dd></div>
-                            </dl>
-                            <form class="stack-form section-spacer" data-vpnsrv-ovpn-config-form>
-                                <label>Server Public IP or Domain (Endpoint for clients)
-                                    <input type="text" data-vpnsrv-ovpn-host maxlength="253" required placeholder="203.0.113.10 or vpn.example.com">
-                                </label>
-                                <div class="sftp-connect-grid">
-                                    <label>Port (1024–65535)
-                                        <input type="number" min="1024" max="65535" data-vpnsrv-ovpn-port required value="1194">
-                                    </label>
-                                    <label>Protocol
-                                        <select data-vpnsrv-ovpn-proto>
-                                            <option value="udp">UDP (Recommended)</option>
-                                            <option value="tcp">TCP</option>
-                                        </select>
-                                    </label>
-                                </div>
-                                <label>Private Subnet (/24)
-                                    <input type="text" data-vpnsrv-ovpn-subnet required value="10.89.0.0/24" placeholder="10.89.0.0/24">
-                                </label>
-                                <div class="button-row">
-                                    <button class="button button-primary" type="submit">Save &amp; Init PKI</button>
-                                    <button class="button button-secondary" type="button" data-vpnsrv-ovpn-toggle>Start Server</button>
-                                    <button class="button button-ghost" type="button" data-vpnsrv-ovpn-boot>Boot On</button>
-                                </div>
-                            </form>
-                        </section>
-                        <section class="panel">
-                            <h3>Issue OpenVPN Client Profile</h3>
-                            <p class="muted">Signs an ECDSA client certificate and bundles CA, cert, key, and <code>tls-crypt</code> into a single inline <code>.ovpn</code> file with split-tunnel private route. Private key is shown once and never stored.</p>
-                            <form class="stack-form section-spacer-sm" data-vpnsrv-ovpn-client-form>
-                                <label>Client Name (1–24 chars: a-z, 0-9, _, -)
-                                    <input type="text" data-vpnsrv-ovpn-client-name maxlength="24" pattern="[a-zA-Z0-9][a-zA-Z0-9_-]{0,23}" required placeholder="e.g. office-mssql, synology, admin1">
-                                </label>
-                                <div><button class="button button-primary" type="submit">Generate Client .ovpn</button></div>
-                            </form>
-                        </section>
-                    </div>
-                    <section class="panel section-spacer">
-                        <div class="panel-heading"><div><h3>Issued OpenVPN Clients</h3><p class="muted">Revoking a client updates the CRL and blocks future connections immediately.</p></div></div>
-                        <div class="table-wrap"><table><thead><tr><th>Client Name</th><th>Certificate Serial</th><th>Created</th><th>Actions</th></tr></thead><tbody data-vpnsrv-ovpn-clients><tr><td colspan="4" class="empty-state">No OpenVPN clients issued.</td></tr></tbody></table></div>
-                    </section>
-                </div>
-            </section>
-
             <section class="dashboard-section" data-panel="cron">
                 <div class="section-heading"><div><h2>Cron Jobs</h2><p class="muted">Validated, ID-based scheduled tasks. Website jobs run as the website owner.</p></div><span class="health-badge" data-cron-service>Unknown</span></div>
                 <div class="status-grid status-grid-four summary-cards cron-summary">
@@ -941,8 +761,12 @@ $read_only = dashboard_config('DASHBOARD_READ_ONLY', '0') === '1';
                             </dl>
                             <form class="stack-form section-spacer" data-vpnsrv-wg-config-form>
                                 <label>Server Public IP or Domain (Endpoint for clients)
-                                    <input type="text" data-vpnsrv-wg-host maxlength="253" required placeholder="203.0.113.10 or vpn.example.com">
+                                    <div class="inline-field">
+                                        <input type="text" data-vpnsrv-wg-host maxlength="253" required placeholder="203.0.113.10 or vpn.example.com">
+                                        <button class="button button-ghost button-small" type="button" data-vpnsrv-fill-host="[data-vpnsrv-wg-host]">Auto</button>
+                                    </div>
                                 </label>
+                                <p class="muted section-spacer-sm" data-vpnsrv-detected-note>Auto-detected endpoint: — (if using a Cloudflare domain, set DNS Only)</p>
                                 <div class="sftp-connect-grid">
                                     <label>UDP Port (1024–65535)
                                         <input type="number" min="1024" max="65535" data-vpnsrv-wg-port required value="51820">
@@ -1025,8 +849,12 @@ $read_only = dashboard_config('DASHBOARD_READ_ONLY', '0') === '1';
                             </dl>
                             <form class="stack-form section-spacer" data-vpnsrv-ovpn-config-form>
                                 <label>Server Public IP or Domain (Endpoint for clients)
-                                    <input type="text" data-vpnsrv-ovpn-host maxlength="253" required placeholder="203.0.113.10 or vpn.example.com">
+                                    <div class="inline-field">
+                                        <input type="text" data-vpnsrv-ovpn-host maxlength="253" required placeholder="203.0.113.10 or vpn.example.com">
+                                        <button class="button button-ghost button-small" type="button" data-vpnsrv-fill-host="[data-vpnsrv-ovpn-host]">Auto</button>
+                                    </div>
                                 </label>
+                                <p class="muted section-spacer-sm" data-vpnsrv-detected-note>Auto-detected endpoint: — (if using a Cloudflare domain, set DNS Only)</p>
                                 <div class="sftp-connect-grid">
                                     <label>Port (1024–65535)
                                         <input type="number" min="1024" max="65535" data-vpnsrv-ovpn-port required value="1194">
@@ -1246,6 +1074,6 @@ $read_only = dashboard_config('DASHBOARD_READ_ONLY', '0') === '1';
 </div>
 
 <div class="toast" data-toast role="status" aria-live="polite"></div>
-<script src="assets/js/dashboard.js?v=10" defer></script>
+<script src="assets/js/dashboard.js?v=11" defer></script>
 </body>
 </html>

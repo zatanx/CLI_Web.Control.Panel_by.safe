@@ -2516,6 +2516,12 @@
             const ts = d.tailscale || {};
             const tsRt = ts.runtime || {};
             const ovpn = d.openvpn || {};
+            const detectedHost = d.detected_host || '';
+            qsa('[data-vpnsrv-detected-note]').forEach((el) => {
+                el.textContent = detectedHost
+                    ? `Auto-detected endpoint: ${detectedHost} (editable — if using a Cloudflare domain, set DNS Only)`
+                    : 'Enter this server’s Public IP or DNS-only domain.';
+            });
 
             const wgRunning = wg.state === 'running';
             renderVpnSrvCard('wireguard', wg.installed === 'yes', wgRunning,
@@ -2534,7 +2540,8 @@
             setText('[data-vpnsrv-wg="autostart"]', wg.autostart === 'yes' ? 'Enabled' : 'Disabled');
             setText('[data-vpnsrv-wg="server_ip"]', wg.server_ip || '—');
             setText('[data-vpnsrv-wg="public_key"]', wg.public_key || '—');
-            if (wg.public_host && qs('[data-vpnsrv-wg-host]') && !qs('[data-vpnsrv-wg-host]').value) qs('[data-vpnsrv-wg-host]').value = wg.public_host;
+            const wgHostInput = qs('[data-vpnsrv-wg-host]');
+            if (wgHostInput && !wgHostInput.value) wgHostInput.value = wg.public_host || detectedHost;
             if (wg.port && qs('[data-vpnsrv-wg-port]')) qs('[data-vpnsrv-wg-port]').value = String(wg.port);
             if (wg.subnet && qs('[data-vpnsrv-wg-subnet]')) qs('[data-vpnsrv-wg-subnet]').value = wg.subnet;
             const wgToggle = qs('[data-vpnsrv-wg-toggle]');
@@ -2604,7 +2611,8 @@
             setText('[data-vpnsrv-ovpn="autostart"]', ovpn.autostart === 'yes' ? 'Enabled' : 'Disabled');
             setText('[data-vpnsrv-ovpn="subnet"]', ovpn.subnet || '—');
             setText('[data-vpnsrv-ovpn="endpoint"]', ovpn.public_host ? `${ovpn.public_host}:${ovpn.port} (${String(ovpn.proto || 'udp').toUpperCase()})` : '—');
-            if (ovpn.public_host && qs('[data-vpnsrv-ovpn-host]') && !qs('[data-vpnsrv-ovpn-host]').value) qs('[data-vpnsrv-ovpn-host]').value = ovpn.public_host;
+            const ovpnHostInput = qs('[data-vpnsrv-ovpn-host]');
+            if (ovpnHostInput && !ovpnHostInput.value) ovpnHostInput.value = ovpn.public_host || detectedHost;
             if (ovpn.port && qs('[data-vpnsrv-ovpn-port]')) qs('[data-vpnsrv-ovpn-port]').value = String(ovpn.port);
             if (ovpn.proto && qs('[data-vpnsrv-ovpn-proto]')) qs('[data-vpnsrv-ovpn-proto]').value = ovpn.proto;
             if (ovpn.subnet && qs('[data-vpnsrv-ovpn-subnet]')) qs('[data-vpnsrv-ovpn-subnet]').value = ovpn.subnet;
@@ -2642,6 +2650,14 @@
     };
 
     qs('[data-vpnsrv-refresh]')?.addEventListener('click', loadVpnServer);
+    qsa('[data-vpnsrv-fill-host]').forEach((btn) => btn.addEventListener('click', () => {
+        const targetInput = qs(btn.dataset.vpnsrvFillHost);
+        const host = vpnSrvCache?.detected_host || '';
+        if (!targetInput) return;
+        if (!host) { showToast('No public IP or domain detected automatically.', true); return; }
+        targetInput.value = host;
+        showToast(`Filled detected endpoint: ${host}`);
+    }));
 
     qs('[data-vpnsrv-wg-config-form]')?.addEventListener('submit', async (event) => {
         event.preventDefault();
