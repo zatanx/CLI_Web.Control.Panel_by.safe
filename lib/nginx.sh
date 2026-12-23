@@ -372,7 +372,13 @@ nginx_website_setting() {
     *) die 'Allowed website settings: upload-limit, rate-limit, static-cache.' "$EXIT_VALIDATION" ;;
   esac
   candidate=$(mktemp)
-  render_nginx_site "$domain" "$php" "$ssl" "$csp" "$upload_limit" "$rate_burst" "$static_cache" "$candidate"
+  if [[ "$key" == upload-limit && -f "$file" ]] && grep -Eq '^[[:space:]]*client_max_body_size[[:space:]]+[^;]+;' "$file"; then
+    sed -E "s|^([[:space:]]*client_max_body_size[[:space:]]+)[^;]+;|\1${upload_limit};|" "$file" > "$candidate"
+  elif [[ "$key" == rate-limit && -f "$file" ]] && grep -Eq 'limit_req[[:space:]]+zone=serverctl_per_ip[[:space:]]+burst=[0-9]+' "$file"; then
+    sed -E "s|(limit_req[[:space:]]+zone=serverctl_per_ip[[:space:]]+burst=)[0-9]+|\1${rate_burst}|" "$file" > "$candidate"
+  else
+    render_nginx_site "$domain" "$php" "$ssl" "$csp" "$upload_limit" "$rate_burst" "$static_cache" "$candidate"
+  fi
   nginx_apply_candidate "$candidate" "$file" "nginx website $domain set $key=$value"
   update_record_value "$record" "$record_key" "$value"; rm -f -- "$candidate"
 }
