@@ -91,7 +91,7 @@ $read_only = dashboard_config('DASHBOARD_READ_ONLY', '0') === '1';
                 </div>
                 <div class="two-column">
                     <section class="panel"><div class="panel-heading"><div><h2>Recent events</h2><p class="muted">Administrative activity</p></div></div><div class="table-wrap"><table><thead><tr><th>Time</th><th>Action</th><th>Result</th></tr></thead><tbody data-events><tr><td colspan="3" class="empty-state">Loading…</td></tr></tbody></table></div></section>
-                    <section class="panel"><div class="panel-heading"><div><h2>System information</h2><p class="muted">Host runtime details</p></div></div><dl class="info-list"><div><dt>Hostname</dt><dd data-info="hostname">—</dd></div><div><dt>Operating system</dt><dd data-info="os">—</dd></div><div><dt>Kernel</dt><dd data-info="kernel">—</dd></div><div><dt>Uptime</dt><dd data-info="uptime">—</dd></div><div><dt>Load average</dt><dd data-info="load">—</dd></div></dl></section>
+                    <section class="panel"><div class="panel-heading"><div><h2>System information</h2><p class="muted">Host runtime details</p></div></div><dl class="info-list"><div><dt>Hostname</dt><dd data-info="hostname">—</dd></div><div><dt>Operating system</dt><dd data-info="os">—</dd></div><div><dt>Kernel</dt><dd data-info="kernel">—</dd></div><div><dt>Uptime</dt><dd data-info="uptime">—</dd></div><div><dt>Load average</dt><dd data-info="load">—</dd></div><div><dt>VPN</dt><dd><a href="#vpn" class="badge" data-info-vpn>Inactive</a></dd></div></dl></section>
                 </div>
             </section>
 
@@ -1074,6 +1074,6 @@ $read_only = dashboard_config('DASHBOARD_READ_ONLY', '0') === '1';
 </div>
 
 <div class="toast" data-toast role="status" aria-live="polite"></div>
-<script src="assets/js/dashboard.js?v=11" defer></script>
+<script src="assets/js/dashboard.js?v=12" defer></script>
 </body>
 </html>

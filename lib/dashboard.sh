@@ -423,9 +423,10 @@ dashboard_snapshot() {
     "$(dashboard_json_string "$DEFAULT_PHP_VERSION")" "$(dashboard_json_number "$BACKUP_RETENTION")" \
     "$(dashboard_json_number "$session_timeout")" "$(dashboard_json_string "$read_only_flag")" \
     "$(dashboard_json_string "$totp_flag")" "$totp_devices_json" "$(dashboard_json_number "$SSH_PORT")" "$(dashboard_json_number "$dashboard_port_cfg")"
-  printf '"bot_protection":{"provider":%s,"enabled":%s,"site_key":%s,"secret_configured":%s}}}\n' \
+  printf '"bot_protection":{"provider":%s,"enabled":%s,"site_key":%s,"secret_configured":%s},' \
     "$(dashboard_json_string "$bot_provider")" "$(dashboard_json_string "$bot_enabled")" \
     "$(dashboard_json_string "$bot_site_key")" "$(dashboard_json_string "$bot_secret_configured")"
+  printf '"vpn":%s}}\n' "$(vpn_overview_summary_json)"
 }
 
 dashboard_websites() {

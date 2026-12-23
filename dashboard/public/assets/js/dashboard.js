@@ -295,6 +295,14 @@
         [botSiteKey, botSecret].forEach((element) => { if (element) element.disabled = botProvider?.value === 'none'; });
 
         Object.entries(server).forEach(([key, value]) => setText(`[data-info="${key}"]`, value));
+        const vpnEl = qs('[data-info-vpn]');
+        if (vpnEl) {
+            const vpnInfo = data.vpn || { mode: 'inactive', summary: 'Inactive', section: 'vpn' };
+            vpnEl.textContent = escapeText(vpnInfo.summary || 'Inactive');
+            vpnEl.dataset.vpnOverviewSection = vpnInfo.section || 'vpn';
+            vpnEl.setAttribute('href', `#${vpnInfo.section || 'vpn'}`);
+            vpnEl.className = `badge ${vpnInfo.mode === 'server' ? 'badge-info' : vpnInfo.mode === 'client' ? 'badge-ok' : ''}`;
+        }
         const score = Number(data.security?.score || 0);
         const health = qs('[data-health]');
         if (health) { const state = score >= 75 ? 'good' : score >= 60 ? 'warning' : 'critical'; health.textContent = state === 'good' ? 'Good' : state === 'warning' ? 'Warning' : 'Critical'; health.className = `health-badge ${state}`; }
@@ -2881,6 +2889,10 @@
         event.preventDefault();
         navigateTo(link.dataset.section);
     }));
+    qs('[data-info-vpn]')?.addEventListener('click', (event) => {
+        event.preventDefault();
+        navigateTo(event.currentTarget.dataset.vpnOverviewSection || 'vpn');
+    });
 
     qsa('[data-action]').forEach((button) => button.addEventListener('click', async () => {
         const message = button.dataset.confirm || 'Continue with this administrative action?';

@@ -915,6 +915,92 @@ vpn_srv_detect_public_host() {
   printf '%s\n' "$lan_fallback"
 }
 
+vpn_overview_summary_json() {
+  local mode=inactive section=vpn summary='Inactive' file base name ts_ip=''
+  local -a active_parts=()
+
+  # 1) Check active VPN Servers first
+  if [[ "$(vpn_srv_wg_state)" == running ]]; then
+    local wg_ip
+    wg_ip=$(record_get "$(vpn_srv_wg_dir)/server.conf" SERVER_IP 2>/dev/null || printf '')
+    active_parts+=("WireGuard${wg_ip:+ ($wg_ip)}")
+  fi
+  if [[ "$(vpn_srv_ovpn_state)" == running ]]; then
+    local ovpn_sub
+    ovpn_sub=$(record_get "$(vpn_srv_ovpn_dir)/server.conf" SUBNET 2>/dev/null || printf '')
+    active_parts+=("OpenVPN${ovpn_sub:+ ($ovpn_sub)}")
+  fi
+  if [[ "$(vpn_srv_ts_state)" == running ]]; then
+    if [[ "$SERVERCTL_TEST_MODE" == 1 ]]; then
+      ts_ip=$(record_get "$(vpn_test_state_dir)/tailscale.state" IP 2>/dev/null || printf '')
+    elif has_command tailscale; then
+      ts_ip=$(tailscale ip -4 2>/dev/null | head -1 || true)
+    fi
+    active_parts+=("Tailscale Hub${ts_ip:+ ($ts_ip)}")
+  fi
+  if ((${#active_parts[@]} > 0)); then
+    mode=server; section=vpn-server
+    local joined='' part
+    for part in "${active_parts[@]}"; do
+      joined+="${joined:+, }$part"
+    done
+    summary="Server · $joined"
+    printf '{"mode":%s,"summary":%s,"section":%s}' \
+      "$(dashboard_json_string "$mode")" "$(dashboard_json_string "$summary")" "$(dashboard_json_string "$section")"
+    return 0
+  fi
+
+  # 2) Check active VPN Clients
+  shopt -s nullglob
+  for file in "$(vpn_wg_dir)"/wg-*.conf; do
+    [[ -f "$file" && ! -L "$file" ]] || continue
+    base=$(basename -- "$file" .conf); name=${base#wg-}
+    [[ "$name" == server ]] && continue
+    if [[ "$SERVERCTL_TEST_MODE" == 1 ]]; then
+      [[ -f "$(vpn_test_state_dir)/wg-${name}.active" ]] && active_parts+=("WireGuard ($base)")
+    elif service_is_active "wg-quick@${base}"; then
+      active_parts+=("WireGuard ($base)")
+    fi
+  done
+  for file in "$(vpn_ovpn_dir)"/sc-*.conf; do
+    [[ -f "$file" && ! -L "$file" ]] || continue
+    base=$(basename -- "$file" .conf); name=${base#sc-}
+    [[ "$name" == server ]] && continue
+    if [[ "$SERVERCTL_TEST_MODE" == 1 ]]; then
+      [[ -f "$(vpn_test_state_dir)/ovpn-${name}.active" ]] && active_parts+=("OpenVPN ($base)")
+    elif service_is_active "openvpn-client@${base}"; then
+      active_parts+=("OpenVPN ($base)")
+    fi
+  done
+  shopt -u nullglob
+
+  if vpn_provider_installed tailscale; then
+    if [[ "$SERVERCTL_TEST_MODE" == 1 ]]; then
+      local sf="$(vpn_test_state_dir)/tailscale.state"
+      if [[ -f "$sf" && "$(record_get "$sf" STATE 2>/dev/null || true)" == Running ]]; then
+        ts_ip=$(record_get "$sf" IP 2>/dev/null || printf '')
+        active_parts+=("Tailscale${ts_ip:+ ($ts_ip)}")
+      fi
+    elif service_is_active tailscaled; then
+      ts_ip=$(tailscale ip -4 2>/dev/null | head -1 || true)
+      if [[ -n "$ts_ip" ]]; then
+        active_parts+=("Tailscale ($ts_ip)")
+      fi
+    fi
+  fi
+
+  if ((${#active_parts[@]} > 0)); then
+    mode=client; section=vpn
+    local joined='' part
+    for part in "${active_parts[@]}"; do
+      joined+="${joined:+, }$part"
+    done
+    summary="Client · $joined"
+  fi
+  printf '{"mode":%s,"summary":%s,"section":%s}' \
+    "$(dashboard_json_string "$mode")" "$(dashboard_json_string "$summary")" "$(dashboard_json_string "$section")"
+}
+
 vpn_srv_json() {
   require_root
   local wg_installed=no ts_installed=no ovpn_installed=no
