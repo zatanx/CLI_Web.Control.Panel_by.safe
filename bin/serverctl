@@ -18,7 +18,7 @@ else
   LIB_DIR="/opt/serverctl/lib"
 fi
 
-for library in common validators registry render website php ssl database backup sftp security nginx system cron jobs dashboard menu; do
+for library in common validators registry render website php extensions ssl database backup sftp security nginx system cron jobs dashboard menu; do
   # shellcheck source=/dev/null
   source "$LIB_DIR/$library.sh"
 done
@@ -50,6 +50,9 @@ Commands:
   php config show DOMAIN | set DOMAIN KEY VALUE
   php reload|restart VERSION
   php health DOMAIN
+  extensions list [PHP_VERSION]
+  extensions install PHP_VERSION EXT [EXT...]
+  extensions remove PHP_VERSION EXT
   ssl enable DOMAIN [--email ADDRESS] [--yes]
   ssl status [DOMAIN]
   ssl health DOMAIN
@@ -75,7 +78,7 @@ Commands:
   update serverctl|check|security|all
   update history|health|reboot-status
   version                              Show serverctl version
-  dashboard status|snapshot|websites|databases|sftp|firewall|nginx-global|nginx-files|backups
+  dashboard status|snapshot|websites|databases|sftp|extensions|firewall|nginx-global|nginx-files|backups
   dashboard cron|cron-status|cron-logs|jobs|job-log
   dashboard bot-protection status|set PROVIDER SITE_KEY <--secret SECRET|--secret-stdin>
   dashboard 2fa status|reset
@@ -126,6 +129,7 @@ main() {
     health) cmd_health "$@" ;;
     website) cmd_website "$@" ;;
     php) cmd_php "$@" ;;
+    extensions) cmd_extensions "$@" ;;
     ssl) cmd_ssl "$@" ;;
     database) cmd_database "$@" ;;
     backup) cmd_backup "$@" ;;

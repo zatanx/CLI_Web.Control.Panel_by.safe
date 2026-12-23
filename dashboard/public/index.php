@@ -17,7 +17,7 @@ $read_only = dashboard_config('DASHBOARD_READ_ONLY', '0') === '1';
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <title>Web Server Manager</title>
     <link rel="icon" type="image/svg+xml" href="assets/favicon.svg">
-    <link rel="stylesheet" href="assets/css/dashboard.css?v=4">
+    <link rel="stylesheet" href="assets/css/dashboard.css?v=5">
 </head>
 <body data-api-url="api/index.php" data-csrf-token="<?= h($csrf) ?>" data-read-only="<?= $read_only ? '1' : '0' ?>">
 <div class="app-shell">
@@ -33,6 +33,7 @@ $read_only = dashboard_config('DASHBOARD_READ_ONLY', '0') === '1';
             <a class="nav-item" href="#websites" data-section="websites"><span class="nav-icon">◫</span>Websites</a>
             <a class="nav-item" href="#nginx" data-section="nginx"><span class="nav-icon">N</span>Nginx</a>
             <a class="nav-item" href="#php-fpm" data-section="php-fpm"><span class="nav-icon">P</span>PHP-FPM</a>
+            <a class="nav-item" href="#extensions" data-section="extensions"><span class="nav-icon">⊞</span>Extensions</a>
             <a class="nav-item" href="#mariadb" data-section="mariadb"><span class="nav-icon">◆</span>MariaDB</a>
             <a class="nav-item" href="#sftp" data-section="sftp"><span class="nav-icon">⇄</span>SFTP Users</a>
             <a class="nav-item" href="#ssl" data-section="ssl"><span class="nav-icon">◇</span>SSL Certificates</a>
@@ -288,6 +289,57 @@ $read_only = dashboard_config('DASHBOARD_READ_ONLY', '0') === '1';
                 <section class="panel section-spacer">
                     <div class="panel-heading"><div><h3>Installed PHP-FPM Services</h3><p class="muted">Every reload or restart validates <code>php-fpmX.Y -t</code> first.</p></div></div>
                     <div class="table-wrap"><table><thead><tr><th>Version</th><th>Default</th><th>Status</th><th>Actions</th></tr></thead><tbody data-php-services><tr><td colspan="4" class="empty-state">Loading…</td></tr></tbody></table></div>
+                </section>
+            </section>
+
+            <section class="dashboard-section" data-panel="extensions">
+                <div class="section-heading">
+                    <div>
+                        <h2>Extensions</h2>
+                        <p class="muted">Select and install additional PHP extensions per PHP version (APT packages and Microsoft SQL Server PECL + ODBC 18 drivers). Runs in the background with live logs.</p>
+                    </div>
+                    <div>
+                        <button class="button button-primary" type="button" data-ext-install-selected disabled>Install Selected (0)</button>
+                        <button class="button button-ghost" type="button" data-ext-refresh>Refresh</button>
+                    </div>
+                </div>
+                <section class="panel">
+                    <div class="ext-toolbar">
+                        <label>PHP Version
+                            <select data-ext-php-version></select>
+                        </label>
+                        <label>Category
+                            <select data-ext-category>
+                                <option value="all">All categories</option>
+                                <option value="Database">Database</option>
+                                <option value="Caching &amp; Queue">Caching &amp; Queue</option>
+                                <option value="Image &amp; Media">Image &amp; Media</option>
+                                <option value="Web &amp; Utilities">Web &amp; Utilities</option>
+                            </select>
+                        </label>
+                        <label>Search
+                            <input type="text" data-ext-search maxlength="64" placeholder="sqlsrv, pdo_pgsql, redis, imagick…">
+                        </label>
+                        <div class="ext-summary-chip"><span class="badge badge-info" data-ext-summary>Loading…</span></div>
+                    </div>
+                    <div class="table-wrap section-spacer-sm">
+                        <table>
+                            <thead>
+                                <tr>
+                                    <th>Select</th>
+                                    <th>Extension</th>
+                                    <th>Category</th>
+                                    <th>Package / Source</th>
+                                    <th>Status</th>
+                                    <th>Description</th>
+                                    <th>Actions</th>
+                                </tr>
+                            </thead>
+                            <tbody data-ext-list>
+                                <tr><td colspan="7" class="empty-state">Loading…</td></tr>
+                            </tbody>
+                        </table>
+                    </div>
                 </section>
             </section>
 
@@ -655,6 +707,6 @@ $read_only = dashboard_config('DASHBOARD_READ_ONLY', '0') === '1';
 </div>
 
 <div class="toast" data-toast role="status" aria-live="polite"></div>
-<script src="assets/js/dashboard.js?v=6" defer></script>
+<script src="assets/js/dashboard.js?v=7" defer></script>
 </body>
 </html>

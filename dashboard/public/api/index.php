@@ -15,6 +15,10 @@ if ($_SERVER['REQUEST_METHOD'] === 'GET') {
         if (in_array($resource, $direct_resources, true)) {
             dashboard_json_response(dashboard_json_command($resource));
         }
+        if ($resource === 'extensions') {
+            $ver = trim((string) ($_GET['php_version'] ?? ''));
+            dashboard_json_response(dashboard_json_command('extensions', $ver === '' ? [] : [$ver]));
+        }
         if ($resource === 'nginx-block') {
             $type = trim((string) ($_GET['type'] ?? 'website'));
             $name = trim((string) ($_GET['name'] ?? 'nginx.conf'));
@@ -112,7 +116,7 @@ $requires_confirmation = in_array($action, [
     'nginx-restart', 'nginx-global-set', 'nginx-block-save', 'nginx-restore', 'nginx-backup-delete', 'firewall-reload', 'firewall-add', 'firewall-remove',
     'backup-all', 'backup-delete', 'backup-restore',
     'website-add', 'website-root', 'website-remove', 'website-php-set', 'website-php-config', 'website-csp-set', 'website-nginx-set', 'website-access-set',
-    'php-fpm-reload', 'php-fpm-restart',
+    'php-fpm-reload', 'php-fpm-restart', 'ext-install', 'ext-remove',
     'ssl-enable', 'database-create', 'database-remove',
     'sftp-enable', 'sftp-disable', 'sftp-password', 'sftp-password-set',
     'sftp-auth-mode', 'sftp-key-add', 'sftp-key-remove',
@@ -140,6 +144,7 @@ $requires_reauth = in_array($action, [
     'firewall-remove', 'update-security', 'update-all', 'update-serverctl',
     'password-change', 'totp-add', 'totp-enable', 'totp-remove', 'totp-disable',
     'cron-add-system', 'cron-edit',
+    'ext-install', 'ext-remove',
 ], true) || ($action === 'dashboard-config-set' && $key_param === 'read-only')
   || ($cron_target_is_system || (in_array($action, ['cron-enable', 'cron-disable', 'cron-run', 'cron-delete'], true) && (string) ($_POST['job_type'] ?? '') === 'system'));
 
@@ -178,6 +183,7 @@ $handle_param = strtolower(trim((string) ($_POST['handle'] ?? '')));
 $password_mode_param = trim((string) ($_POST['password_mode'] ?? 'auto'));
 $sftp_password_param = (string) ($_POST['sftp_password'] ?? '');
 $sftp_password_confirm = (string) ($_POST['sftp_password_confirm'] ?? '');
+$extensions_param = strtolower(trim((string) ($_POST['extensions'] ?? '')));
 
 $stdin_input = null;
 $cli_action = $action;
@@ -234,6 +240,8 @@ try {
             'website-php-config' => ['website-php-config', $target, $key_param, $value_param],
             'php-fpm-reload' => ['php-fpm-reload', $target],
             'php-fpm-restart' => ['php-fpm-restart', $target],
+            'ext-install' => ['ext-install', $target, $extensions_param],
+            'ext-remove' => ['ext-remove', $target, $extensions_param],
             'website-csp-set' => ['website-csp-set', $target, '--stdin'],
             'website-nginx-set' => ['website-nginx-set', $target, $key_param, $value_param],
             'website-access-set' => $mode_param === 'clear' ? ['website-access-set', $target, 'clear'] : ['website-access-set', $target, $mode_param, $cidr_param],
@@ -266,6 +274,8 @@ try {
         } elseif ($action === 'cron-edit') {
             $stdin_input = $cron_command;
             $audit_target = 'cron#' . $target . ':' . $cron_user;
+        } elseif ($action === 'ext-install' || $action === 'ext-remove') {
+            $audit_target = 'php' . $target . ':' . $extensions_param;
         } elseif ($action === 'nginx-block-test' || $action === 'nginx-block-save') {
             $stdin_input = $block_content;
             $audit_target = $block_type . '/' . ($block_type === 'main' ? 'nginx.conf' : $block_name);

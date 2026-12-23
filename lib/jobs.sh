@@ -23,7 +23,7 @@ job_generate_id() {
 
 job_action_allowed() {
   case "${1:-}" in
-    backup-all|backup-restore|ssl-enable|update-security|update-all|update-serverctl) return 0 ;;
+    backup-all|backup-restore|ssl-enable|update-security|update-all|update-serverctl|ext-install|ext-remove) return 0 ;;
     *) return 1 ;;
   esac
 }
@@ -137,6 +137,8 @@ job_execute() {
       update-security) update_install security ;;
       update-all) update_install all ;;
       update-serverctl) with_lock serverctl-code-update serverctl_update_source ;;
+      ext-install) with_lock php-extensions extensions_install "$target" "$arg1" ;;
+      ext-remove) with_lock php-extensions extensions_remove "$target" "$arg1" ;;
       *) exit "$EXIT_INVALID_ARGUMENT" ;;
     esac
   ) >> "$log_file" 2>&1; then

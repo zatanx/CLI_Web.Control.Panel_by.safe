@@ -43,6 +43,8 @@
     let lastCredentialsText = '';
     let nginxFilesData = { websites: [], conf_d: [], snippets: [], backups: [] };
     let nginxLoadedTarget = { type: '', name: '', content: '' };
+    let extData = { php_version: '', installed_versions: [], extensions: [] };
+    const extSelected = new Set();
 
     const showToast = (message, isError = false) => {
         const toast = qs('[data-toast]');
@@ -1910,9 +1912,190 @@
         finally { botSave.disabled = false; }
     });
 
+    // --- Extensions ---
+    const updateExtSelectedButton = () => {
+        const btn = qs('[data-ext-install-selected]');
+        if (!btn) return;
+        const count = extSelected.size;
+        btn.textContent = `Install Selected (${count})`;
+        btn.disabled = count === 0;
+    };
+
+    const renderExtensions = () => {
+        const root = qs('[data-ext-list]');
+        if (!root) return;
+        const list = Array.isArray(extData.extensions) ? extData.extensions : [];
+        const categoryFilter = qs('[data-ext-category]')?.value || 'all';
+        const searchTerm = (qs('[data-ext-search]')?.value || '').trim().toLowerCase();
+        const installedCount = list.filter((e) => e.installed === 'yes').length;
+        setText('[data-ext-summary]', `PHP ${extData.php_version || '—'} · ${installedCount} / ${list.length} installed`);
+
+        const filtered = list.filter((e) => {
+            if (categoryFilter !== 'all' && e.category !== categoryFilter) return false;
+            if (searchTerm) {
+                const hay = `${e.id} ${e.name} ${e.category} ${e.package} ${e.description}`.toLowerCase();
+                if (!hay.includes(searchTerm)) return false;
+            }
+            return true;
+        });
+
+        root.replaceChildren();
+        if (!filtered.length) {
+            root.innerHTML = '<tr><td colspan="7" class="empty-state">No matching PHP extensions found.</td></tr>';
+            updateExtSelectedButton();
+            return;
+        }
+        filtered.forEach((ext) => {
+            const isInstalled = ext.installed === 'yes';
+            if (isInstalled) extSelected.delete(ext.id);
+            const row = document.createElement('tr');
+
+            const tdSel = document.createElement('td');
+            if (!isInstalled) {
+                const cb = document.createElement('input');
+                cb.type = 'checkbox';
+                cb.checked = extSelected.has(ext.id);
+                cb.dataset.extCheck = ext.id;
+                cb.setAttribute('aria-label', `Select ${ext.id}`);
+                tdSel.appendChild(cb);
+            } else {
+                tdSel.textContent = '✓';
+                tdSel.className = 'muted';
+            }
+
+            const tdName = document.createElement('td');
+            const nameStrong = document.createElement('strong');
+            nameStrong.textContent = escapeText(ext.name);
+            const idSub = document.createElement('span');
+            idSub.className = 'sftp-user-label mono-cell';
+            idSub.textContent = escapeText(ext.id);
+            tdName.append(nameStrong, idSub);
+
+            const tdCat = document.createElement('td');
+            const catBadge = document.createElement('span');
+            catBadge.className = 'badge badge-info';
+            catBadge.textContent = escapeText(ext.category);
+            tdCat.appendChild(catBadge);
+
+            const tdPkg = document.createElement('td');
+            tdPkg.className = 'mono-cell';
+            tdPkg.textContent = escapeText(ext.package);
+
+            const tdStatus = document.createElement('td');
+            const stBadge = document.createElement('span');
+            stBadge.className = `badge ${isInstalled ? 'badge-ok' : ''}`;
+            stBadge.textContent = isInstalled ? 'Installed' : 'Available';
+            tdStatus.appendChild(stBadge);
+
+            const tdDesc = document.createElement('td');
+            tdDesc.className = 'ext-desc-cell';
+            tdDesc.textContent = escapeText(ext.description);
+
+            const tdAct = document.createElement('td');
+            const btn = document.createElement('button');
+            btn.type = 'button';
+            if (isInstalled) {
+                btn.className = 'button button-danger button-small';
+                btn.textContent = 'Remove';
+                btn.dataset.extAction = 'ext-remove';
+            } else {
+                btn.className = 'button button-primary button-small';
+                btn.textContent = 'Install';
+                btn.dataset.extAction = 'ext-install';
+            }
+            btn.dataset.extId = ext.id;
+            tdAct.appendChild(btn);
+
+            row.append(tdSel, tdName, tdCat, tdPkg, tdStatus, tdDesc, tdAct);
+            root.appendChild(row);
+        });
+        updateExtSelectedButton();
+    };
+
+    const loadExtensions = async (requestedVersion = '') => {
+        const root = qs('[data-ext-list]');
+        if (!root) return;
+        const verSelect = qs('[data-ext-php-version]');
+        const version = requestedVersion || verSelect?.value || '';
+        try {
+            const res = await apiGet('extensions', version ? { php_version: version } : {});
+            extData = res.data || { php_version: version, installed_versions: [], extensions: [] };
+            if (verSelect) {
+                const versions = Array.isArray(extData.installed_versions) && extData.installed_versions.length
+                    ? extData.installed_versions
+                    : (extData.php_version ? [extData.php_version] : installedPhpVersions);
+                verSelect.replaceChildren();
+                versions.forEach((v) => {
+                    const opt = document.createElement('option');
+                    opt.value = v; opt.textContent = `PHP ${v}`;
+                    verSelect.appendChild(opt);
+                });
+                if (extData.php_version && versions.includes(extData.php_version)) verSelect.value = extData.php_version;
+            }
+            extSelected.clear();
+            renderExtensions();
+        } catch (error) { showToast(error.message, true); }
+    };
+
+    qs('[data-ext-refresh]')?.addEventListener('click', () => loadExtensions());
+    qs('[data-ext-php-version]')?.addEventListener('change', (event) => loadExtensions(event.target.value));
+    qs('[data-ext-category]')?.addEventListener('change', renderExtensions);
+    qs('[data-ext-search]')?.addEventListener('input', renderExtensions);
+
+    qs('[data-ext-list]')?.addEventListener('change', (event) => {
+        const cb = event.target.closest('input[data-ext-check]');
+        if (!cb) return;
+        const id = cb.dataset.extCheck;
+        if (cb.checked) extSelected.add(id);
+        else extSelected.delete(id);
+        updateExtSelectedButton();
+    });
+
+    qs('[data-ext-list]')?.addEventListener('click', async (event) => {
+        const btn = event.target.closest('button[data-ext-action]');
+        if (!btn) return;
+        const action = btn.dataset.extAction;
+        const extId = btn.dataset.extId;
+        const ver = extData.php_version || qs('[data-ext-php-version]')?.value || '';
+        if (!ver || !extId) return;
+        const label = action === 'ext-remove'
+            ? `Remove PHP ${ver} extension "${extId}" and reload php${ver}-fpm?`
+            : `Install PHP ${ver} extension "${extId}" in the background and reload php${ver}-fpm?`;
+        const confirmRes = await showConfirmModal(label, true);
+        if (!confirmRes.ok) return;
+        btn.disabled = true;
+        try {
+            const res = await apiPost(action, ver, true, { extensions: extId, current_password: confirmRes.password });
+            showToast(res.message || 'Extension job started.');
+            if (res.job_id) openJobsSectionAndWatch(res.job_id);
+            else await loadExtensions(ver);
+        } catch (error) { showToast(error.message, true); }
+        finally { btn.disabled = false; }
+    });
+
+    qs('[data-ext-install-selected]')?.addEventListener('click', async (event) => {
+        const ids = [...extSelected];
+        const ver = extData.php_version || qs('[data-ext-php-version]')?.value || '';
+        if (!ids.length || !ver) return;
+        const confirmRes = await showConfirmModal(`Install ${ids.length} extension(s) for PHP ${ver} (${ids.join(', ')}) in the background?`, true);
+        if (!confirmRes.ok) return;
+        const btn = event.currentTarget;
+        btn.disabled = true;
+        try {
+            const res = await apiPost('ext-install', ver, true, { extensions: ids.join(','), current_password: confirmRes.password });
+            showToast(res.message || 'Extension installation started.');
+            extSelected.clear();
+            updateExtSelectedButton();
+            if (res.job_id) openJobsSectionAndWatch(res.job_id);
+            else await loadExtensions(ver);
+        } catch (error) { showToast(error.message, true); }
+        finally { updateExtSelectedButton(); }
+    });
+
     // --- Navigation & Generic Action Buttons ---
     const sectionTitles = {
         dashboard: 'Dashboard Overview', websites: 'Websites', nginx: 'Nginx', 'php-fpm': 'PHP-FPM',
+        extensions: 'Extensions',
         mariadb: 'MariaDB', sftp: 'SFTP Users', ssl: 'SSL Certificates', firewall: 'Firewall',
         'bot-protection': 'Bot Protection', logs: 'Logs', cron: 'Cron Jobs', backup: 'Backup',
         updates: 'System Update', jobs: 'Background Jobs', settings: 'Settings',
@@ -1925,6 +2108,7 @@
         qs('#sidebar')?.classList.remove('open');
         if (section === 'websites' || section === 'ssl') loadWebsites();
         if (section === 'nginx') { loadNginxGlobal(); loadNginxFiles(); }
+        if (section === 'extensions') loadExtensions();
         if (section === 'mariadb') loadDatabases();
         if (section === 'sftp') loadSftp();
         if (section === 'firewall') loadFirewall();

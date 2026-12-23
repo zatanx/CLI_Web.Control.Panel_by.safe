@@ -1057,6 +1057,28 @@ dashboard_action() {
     website-php-config) (($# == 3)) || die 'website-php-config requires DOMAIN KEY VALUE.' "$EXIT_INVALID_ARGUMENT"; SERVERCTL_DEFER_SERVICES="php${dash_php}-fpm" job_run_in_root_namespace php config set "$1" "$2" "$3" ;;
     php-fpm-reload) (($# == 1)) || die 'php-fpm-reload requires VERSION.' "$EXIT_INVALID_ARGUMENT"; SERVERCTL_DEFER_SERVICES="php${dash_php}-fpm" job_run_in_root_namespace php reload "$1" ;;
     php-fpm-restart) (($# == 1)) || die 'php-fpm-restart requires VERSION.' "$EXIT_INVALID_ARGUMENT"; SERVERCTL_DEFER_SERVICES="php${dash_php}-fpm" job_run_in_root_namespace php restart "$1" ;;
+    ext-install)
+      (($# == 2)) || die 'ext-install requires PHP_VERSION EXTENSIONS.' "$EXIT_INVALID_ARGUMENT"
+      validate_php_version "$1" || die "Unsupported PHP version: $1" "$EXIT_VALIDATION"
+      extensions_php_installed "$1" || die "PHP $1 is not installed." "$EXIT_SYSTEM"
+      local ext_item ext_clean=''
+      local -a ext_arr=()
+      IFS=',' read -r -a ext_arr <<< "${2,,}"
+      for ext_item in "${ext_arr[@]}"; do
+        [[ -n "$ext_item" ]] || continue
+        extensions_valid_id "$ext_item" || die "Unsupported PHP extension: $ext_item" "$EXIT_VALIDATION"
+        ext_clean+="${ext_clean:+,}$ext_item"
+      done
+      [[ -n "$ext_clean" ]] || die 'Select at least one PHP extension.' "$EXIT_VALIDATION"
+      job_enqueue ext-install "$1" "$ext_clean"
+      ;;
+    ext-remove)
+      (($# == 2)) || die 'ext-remove requires PHP_VERSION EXTENSION.' "$EXIT_INVALID_ARGUMENT"
+      validate_php_version "$1" || die "Unsupported PHP version: $1" "$EXIT_VALIDATION"
+      extensions_php_installed "$1" || die "PHP $1 is not installed." "$EXIT_SYSTEM"
+      extensions_valid_id "${2,,}" || die "Unsupported PHP extension: $2" "$EXIT_VALIDATION"
+      job_enqueue ext-remove "$1" "${2,,}"
+      ;;
     website-csp-set)
       [[ "$#" -eq 2 && "${2:-}" == --stdin ]] || die 'website-csp-set requires DOMAIN --stdin.' "$EXIT_INVALID_ARGUMENT"
       local csp_policy=''
@@ -1444,6 +1466,7 @@ cmd_dashboard() {
     websites) (($# == 0)) || die 'dashboard websites accepts no arguments.' "$EXIT_INVALID_ARGUMENT"; dashboard_websites ;;
     databases) (($# == 0)) || die 'dashboard databases accepts no arguments.' "$EXIT_INVALID_ARGUMENT"; dashboard_databases ;;
     sftp) (($# == 0)) || die 'dashboard sftp accepts no arguments.' "$EXIT_INVALID_ARGUMENT"; dashboard_sftp ;;
+    extensions) (($# <= 1)) || die 'dashboard extensions accepts at most one PHP version.' "$EXIT_INVALID_ARGUMENT"; extensions_json "$@" ;;
     firewall) (($# == 0)) || die 'dashboard firewall accepts no arguments.' "$EXIT_INVALID_ARGUMENT"; dashboard_firewall ;;
     nginx-global) (($# == 0)) || die 'dashboard nginx-global accepts no arguments.' "$EXIT_INVALID_ARGUMENT"; dashboard_nginx_global ;;
     nginx-files) (($# == 0)) || die 'dashboard nginx-files accepts no arguments.' "$EXIT_INVALID_ARGUMENT"; dashboard_nginx_files ;;

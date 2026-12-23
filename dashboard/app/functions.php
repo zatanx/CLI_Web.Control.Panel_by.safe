@@ -83,8 +83,13 @@ function dashboard_valid_nginx_target(string $type, string $name): bool
 function dashboard_command(string $operation, array $arguments = [], bool $assume_yes = false, ?string $stdin_input = null): array
 {
     $read_operations = ['snapshot', 'websites', 'databases', 'sftp', 'firewall', 'nginx-global', 'nginx-files', 'backups', 'cron', 'cron-status', 'jobs'];
-    if (!in_array($operation, $read_operations, true) && !in_array($operation, ['logs', 'cron-logs', 'job-log', 'nginx-block-read', 'action'], true)) {
+    if (!in_array($operation, $read_operations, true) && !in_array($operation, ['extensions', 'logs', 'cron-logs', 'job-log', 'nginx-block-read', 'action'], true)) {
         throw new RuntimeException('Dashboard operation is not allowed.');
+    }
+    if ($operation === 'extensions') {
+        if (count($arguments) > 1 || (count($arguments) === 1 && !preg_match('/^[0-9]+\.[0-9]+$/', (string) $arguments[0]))) {
+            throw new RuntimeException('Invalid PHP version for extensions list.');
+        }
     }
     if ($operation === 'nginx-block-read') {
         if (count($arguments) !== 2 || !dashboard_valid_nginx_target((string) $arguments[0], (string) $arguments[1])) {
@@ -136,6 +141,8 @@ function dashboard_command(string $operation, array $arguments = [], bool $assum
             'website-php-config' => [3, 3],
             'php-fpm-reload' => [1, 1],
             'php-fpm-restart' => [1, 1],
+            'ext-install' => [2, 2],
+            'ext-remove' => [2, 2],
             'website-csp-set' => [2, 2],
             'website-nginx-set' => [3, 3],
             'website-access-set' => [2, 3],
@@ -255,8 +262,22 @@ function dashboard_command(string $operation, array $arguments = [], bool $assum
         if ($action === 'website-php-set' && !preg_match('/^[0-9]+\.[0-9]+$/', (string) $arguments[2])) {
             throw new RuntimeException('Invalid PHP version.');
         }
-        if (in_array($action, ['php-fpm-reload', 'php-fpm-restart'], true) && !preg_match('/^[0-9]+\.[0-9]+$/', (string) $arguments[1])) {
+        if (in_array($action, ['php-fpm-reload', 'php-fpm-restart', 'ext-install', 'ext-remove'], true) && !preg_match('/^[0-9]+\.[0-9]+$/', (string) $arguments[1])) {
             throw new RuntimeException('Invalid PHP version.');
+        }
+        if ($action === 'ext-install') {
+            $ext_list = array_values(array_filter(explode(',', strtolower((string) $arguments[2])), static fn (string $x): bool => $x !== ''));
+            if ($ext_list === [] || count($ext_list) > 20) {
+                throw new RuntimeException('Select between 1 and 20 extensions.');
+            }
+            foreach ($ext_list as $ext_id) {
+                if (!preg_match('/^[a-z][a-z0-9_]{1,24}$/', $ext_id)) {
+                    throw new RuntimeException('Invalid extension identifier.');
+                }
+            }
+        }
+        if ($action === 'ext-remove' && !preg_match('/^[a-z][a-z0-9_]{1,24}$/', strtolower((string) $arguments[2]))) {
+            throw new RuntimeException('Invalid extension identifier.');
         }
         if ($action === 'website-php-config') {
             $k = (string) $arguments[2];

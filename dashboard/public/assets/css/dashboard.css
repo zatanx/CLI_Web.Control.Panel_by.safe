@@ -137,6 +137,11 @@ input:focus, select:focus, textarea:focus { border-color: var(--blue); box-shado
 .sftp-actions { white-space: normal; min-width: 240px; }
 .sftp-user-label { display: block; color: var(--muted); font-size: 11px; margin-top: 2px; font-family: inherit; }
 .mono-cell { font-family: ui-monospace, SFMono-Regular, Consolas, monospace; font-size: 11px; }
+.ext-toolbar { display: flex; flex-wrap: wrap; align-items: end; gap: 12px; }
+.ext-toolbar label { flex: 1 1 180px; min-width: 160px; }
+.ext-summary-chip { padding-bottom: 10px; }
+.ext-desc-cell { white-space: normal; min-width: 220px; max-width: 380px; color: var(--muted); }
+.button:disabled { opacity: .55; cursor: not-allowed; transform: none; }
 .confirm-modal h2 { margin-bottom: 10px; }
 .confirm-modal-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 24px; }
 body.modal-open { overflow: hidden; }
