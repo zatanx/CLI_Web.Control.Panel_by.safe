@@ -68,12 +68,12 @@ _php_set_locked() {
   fi
   rm -f -- "$old_pool"
   if service_is_active "php$old_version-fpm"; then
-    run_cmd systemctl reload "php$old_version-fpm" || true
+    service_reload_or_restart_safe reload "php$old_version-fpm" || true
   fi
-  if ! run_cmd systemctl reload "php$new_version-fpm" || ! run_cmd systemctl reload nginx; then
+  if ! service_reload_or_restart_safe reload "php$new_version-fpm" || ! run_cmd systemctl reload nginx; then
     rm -f -- "$new_pool"; rollback_configs
-    run_cmd systemctl reload "php$new_version-fpm" || true
-    run_cmd systemctl reload "php$old_version-fpm" || true
+    service_reload_or_restart_safe reload "php$new_version-fpm" || true
+    service_reload_or_restart_safe reload "php$old_version-fpm" || true
     run_cmd systemctl reload nginx || true
     die "Service reload failed; configuration restored." "$EXIT_SYSTEM"
   fi
@@ -172,9 +172,9 @@ _php_config_set_locked() {
     rollback_configs
     die "PHP $version FPM rejected the updated pool configuration; previous settings restored." "$EXIT_VALIDATION"
   fi
-  if ! run_cmd systemctl reload "php$version-fpm"; then
+  if ! service_reload_or_restart_safe reload "php$version-fpm"; then
     rollback_configs
-    run_cmd systemctl reload "php$version-fpm" || true
+    service_reload_or_restart_safe reload "php$version-fpm" || true
     die "Unable to reload php$version-fpm; previous settings restored." "$EXIT_SYSTEM"
   fi
   commit_configs
@@ -196,8 +196,14 @@ php_service_action() {
   if [[ "$action" == restart ]]; then
     confirm "Restart php$version-fpm? Active PHP requests on this version will briefly interrupt." || die "Cancelled." "$EXIT_GENERAL"
   fi
-  run_cmd systemctl "$action" "php$version-fpm"
-  service_is_active "php$version-fpm" || [[ "$SERVERCTL_TEST_MODE" == 1 ]] || die "php$version-fpm is not active after $action." "$EXIT_SYSTEM"
+  service_reload_or_restart_safe "$action" "php$version-fpm"
+  if ! service_is_deferred "php$version-fpm"; then
+    service_is_active "php$version-fpm" || [[ "$SERVERCTL_TEST_MODE" == 1 ]] || die "php$version-fpm is not active after $action." "$EXIT_SYSTEM"
+  fi
   audit_event "php $action $version" SUCCESS
-  ok "php$version-fpm ${action}ed successfully."
+  if service_is_deferred "php$version-fpm"; then
+    ok "php$version-fpm $action scheduled."
+  else
+    ok "php$version-fpm ${action}ed successfully."
+  fi
 }

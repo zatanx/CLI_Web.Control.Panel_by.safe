@@ -895,12 +895,22 @@ dashboard_firewall_remove_safe() {
   job_run_in_root_namespace firewall remove "$number"
 }
 
+dashboard_php_version() {
+  local ver=''
+  if [[ -f "$DASHBOARD_NGINX_AVAILABLE" ]]; then
+    ver=$(sed -nE 's|.*fastcgi_pass[[:space:]]+unix:/run/php/php([0-9]+\.[0-9]+)-fpm\.sock;.*|\1|p' "$DASHBOARD_NGINX_AVAILABLE" | head -1)
+  fi
+  [[ -n "$ver" ]] || ver="$DEFAULT_PHP_VERSION"
+  printf '%s' "$ver"
+}
+
 dashboard_action() {
   require_root
-  local action=${1:-}; shift || true
+  local action=${1:-} dash_php; shift || true
+  dash_php=$(dashboard_php_version)
   case "$action" in
-    nginx-reload) (($# == 0)) || die 'nginx-reload accepts no arguments.' "$EXIT_INVALID_ARGUMENT"; cmd_nginx reload ;;
-    nginx-restart) (($# == 0)) || die 'nginx-restart accepts no arguments.' "$EXIT_INVALID_ARGUMENT"; cmd_nginx restart ;;
+    nginx-reload) (($# == 0)) || die 'nginx-reload accepts no arguments.' "$EXIT_INVALID_ARGUMENT"; job_run_in_root_namespace nginx reload ;;
+    nginx-restart) (($# == 0)) || die 'nginx-restart accepts no arguments.' "$EXIT_INVALID_ARGUMENT"; SERVERCTL_DEFER_SERVICES="nginx" job_run_in_root_namespace nginx restart ;;
     nginx-backup) (($# == 0)) || die 'nginx-backup accepts no arguments.' "$EXIT_INVALID_ARGUMENT"; job_run_in_root_namespace nginx backup ;;
     nginx-restore)
       (($# == 1)) || die 'nginx-restore requires one Nginx backup name.' "$EXIT_INVALID_ARGUMENT"
@@ -935,17 +945,17 @@ dashboard_action() {
       validate_php_version "$w_php" || die 'Unsupported PHP version.' "$EXIT_VALIDATION"
       validate_web_folder "$w_folder" || die 'Invalid web folder.' "$EXIT_VALIDATION"
       if [[ -n "$w_folder" && "$w_folder" != . ]]; then
-        job_run_in_root_namespace website add "$w_domain" --php "$w_php" --folder "$w_folder"
+        SERVERCTL_DEFER_SERVICES="php${dash_php}-fpm" job_run_in_root_namespace website add "$w_domain" --php "$w_php" --folder "$w_folder"
       else
-        job_run_in_root_namespace website add "$w_domain" --php "$w_php"
+        SERVERCTL_DEFER_SERVICES="php${dash_php}-fpm" job_run_in_root_namespace website add "$w_domain" --php "$w_php"
       fi
       ;;
     website-root) (($# == 2)) || die 'website-root requires DOMAIN FOLDER.' "$EXIT_INVALID_ARGUMENT"; website_root "$1" "$2" ;;
-    website-remove) (($# == 1)) || die 'website-remove requires one domain.' "$EXIT_INVALID_ARGUMENT"; job_run_in_root_namespace website remove "$1" ;;
-    website-php-set) (($# == 2)) || die 'website-php-set requires DOMAIN VERSION.' "$EXIT_INVALID_ARGUMENT"; php_set "$1" "$2" ;;
-    website-php-config) (($# == 3)) || die 'website-php-config requires DOMAIN KEY VALUE.' "$EXIT_INVALID_ARGUMENT"; php_config_set "$1" "$2" "$3" ;;
-    php-fpm-reload) (($# == 1)) || die 'php-fpm-reload requires VERSION.' "$EXIT_INVALID_ARGUMENT"; php_service_action reload "$1" ;;
-    php-fpm-restart) (($# == 1)) || die 'php-fpm-restart requires VERSION.' "$EXIT_INVALID_ARGUMENT"; php_service_action restart "$1" ;;
+    website-remove) (($# == 1)) || die 'website-remove requires one domain.' "$EXIT_INVALID_ARGUMENT"; SERVERCTL_DEFER_SERVICES="php${dash_php}-fpm" job_run_in_root_namespace website remove "$1" ;;
+    website-php-set) (($# == 2)) || die 'website-php-set requires DOMAIN VERSION.' "$EXIT_INVALID_ARGUMENT"; SERVERCTL_DEFER_SERVICES="php${dash_php}-fpm" job_run_in_root_namespace php set "$1" "$2" ;;
+    website-php-config) (($# == 3)) || die 'website-php-config requires DOMAIN KEY VALUE.' "$EXIT_INVALID_ARGUMENT"; SERVERCTL_DEFER_SERVICES="php${dash_php}-fpm" job_run_in_root_namespace php config set "$1" "$2" "$3" ;;
+    php-fpm-reload) (($# == 1)) || die 'php-fpm-reload requires VERSION.' "$EXIT_INVALID_ARGUMENT"; SERVERCTL_DEFER_SERVICES="php${dash_php}-fpm" job_run_in_root_namespace php reload "$1" ;;
+    php-fpm-restart) (($# == 1)) || die 'php-fpm-restart requires VERSION.' "$EXIT_INVALID_ARGUMENT"; SERVERCTL_DEFER_SERVICES="php${dash_php}-fpm" job_run_in_root_namespace php restart "$1" ;;
     website-csp-set)
       [[ "$#" -eq 2 && "${2:-}" == --stdin ]] || die 'website-csp-set requires DOMAIN --stdin.' "$EXIT_INVALID_ARGUMENT"
       local csp_policy=''

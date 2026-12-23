@@ -195,6 +195,6 @@ reload_web_stack() {
   local version=$1
   validate_php_fpm "$version" || return "$EXIT_VALIDATION"
   validate_nginx || return "$EXIT_VALIDATION"
-  run_cmd systemctl reload "php$version-fpm"
+  service_reload_or_restart_safe reload "php$version-fpm"
   run_cmd systemctl reload nginx
 }

@@ -164,8 +164,25 @@
     const apiGet = async (resource, params = {}) => {
         const query = new URLSearchParams({ resource, ...params });
         const request = `GET ${apiUrl}?${query}`;
-        const response = await fetch(`${apiUrl}?${query}`, { credentials: 'same-origin', headers: { Accept: 'application/json' } });
-        return await parseApiResponse(response, request);
+        let lastError = null;
+        for (let attempt = 0; attempt < 3; attempt += 1) {
+            try {
+                const response = await fetch(`${apiUrl}?${query}`, { credentials: 'same-origin', headers: { Accept: 'application/json' } });
+                if ((response.status === 502 || response.status === 503 || response.status === 504) && attempt < 2) {
+                    await new Promise((resolve) => window.setTimeout(resolve, 900 * (attempt + 1)));
+                    continue;
+                }
+                return await parseApiResponse(response, request);
+            } catch (error) {
+                lastError = error;
+                if (attempt < 2 && error instanceof TypeError) {
+                    await new Promise((resolve) => window.setTimeout(resolve, 900 * (attempt + 1)));
+                    continue;
+                }
+                throw error;
+            }
+        }
+        throw lastError;
     };
 
     const apiPost = async (action, target = '', confirmed = false, extra = {}) => {
@@ -530,8 +547,9 @@
         if (!confirmRes.ok) return;
         btn.disabled = true;
         try {
-            await apiPost(action, version, true);
-            showToast(`php${version}-fpm ${action === 'php-fpm-restart' ? 'restarted' : 'reloaded'}.`);
+            const res = await apiPost(action, version, true);
+            showToast(res.output || `php${version}-fpm ${action === 'php-fpm-restart' ? 'restarted' : 'reloaded'}.`);
+            if (action === 'php-fpm-restart') await new Promise((resolve) => window.setTimeout(resolve, 1600));
             await loadSnapshot();
         } catch (error) { showToast(error.message, true); }
         finally { btn.disabled = false; }

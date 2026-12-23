@@ -134,8 +134,12 @@ nginx_restart() {
   require_root; nginx_test
   warn 'Restarting Nginx may temporarily interrupt connections.'
   confirm 'Continue with Nginx restart?' || die 'Cancelled.' "$EXIT_GENERAL"
-  nginx_backup_config; run_cmd systemctl restart nginx
-  nginx_post_service_check; ok 'Nginx restarted successfully.'
+  nginx_backup_config; service_reload_or_restart_safe restart nginx
+  if service_is_deferred nginx; then
+    ok 'Nginx restart scheduled.'
+  else
+    nginx_post_service_check; ok 'Nginx restarted successfully.'
+  fi
 }
 
 nginx_stop() {

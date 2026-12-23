@@ -211,7 +211,7 @@ _website_remove_locked() {
   rm -f -- "$enabled_snapshot"
   run_cmd systemctl reload nginx
   if service_is_active "php$php-fpm"; then
-    run_cmd systemctl reload "php$php-fpm"
+    service_reload_or_restart_safe reload "php$php-fpm"
   else
     warn "PHP-FPM service php$php-fpm is not active; skipping reload during website removal."
   fi

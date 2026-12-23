@@ -41,10 +41,33 @@ job_prune_old() {
   done < <(find "$dir" -maxdepth 1 -type f -name '*.conf' -print 2>/dev/null | sort -r)
 }
 
+service_is_deferred() {
+  local service=${1:-}
+  [[ "$SERVERCTL_TEST_MODE" != 1 && -n "$service" && -n "${SERVERCTL_DEFER_SERVICES:-}" && ",${SERVERCTL_DEFER_SERVICES}," == *",$service,"* ]]
+}
+
+service_reload_or_restart_safe() {
+  local action=$1 service=$2
+  [[ "$action" == reload || "$action" == restart ]] || die "Invalid service action: $action" "$EXIT_INVALID_ARGUMENT"
+  if service_is_deferred "$service"; then
+    if [[ -d /run/systemd/system ]] && has_command systemd-run; then
+      local unit="serverctl-svc-$(date '+%s')-$$-$RANDOM"
+      systemd-run --no-block --collect --quiet --unit="$unit" --property=Type=oneshot -- \
+        /bin/sh -c 'sleep 1; systemctl "$1" "$2"' _ "$action" "$service"
+      return $?
+    fi
+    (sleep 1; systemctl "$action" "$service") </dev/null >/dev/null 2>&1 &
+    return 0
+  fi
+  run_cmd systemctl "$action" "$service"
+}
+
 job_run_in_root_namespace() {
   if [[ "$SERVERCTL_TEST_MODE" != 1 && -d /run/systemd/system ]] && has_command systemd-run; then
-    local unit="serverctl-op-$(date '+%s')-$RANDOM"
-    systemd-run --wait --pipe --quiet --collect --unit="$unit" --property=Type=oneshot -- /usr/local/bin/serverctl --no-color --yes "$@"
+    local unit="serverctl-op-$(date '+%s')-$$-$RANDOM"
+    local -a env_args=()
+    [[ -n "${SERVERCTL_DEFER_SERVICES:-}" ]] && env_args+=(--setenv="SERVERCTL_DEFER_SERVICES=$SERVERCTL_DEFER_SERVICES")
+    systemd-run --wait --pipe --quiet --collect --unit="$unit" --property=Type=oneshot "${env_args[@]}" -- /usr/local/bin/serverctl --no-color --yes "$@"
     return $?
   fi
   "$REAL_SELF" --no-color --yes "$@"

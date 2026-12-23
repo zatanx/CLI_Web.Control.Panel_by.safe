@@ -483,6 +483,6 @@ $read_only = dashboard_config('DASHBOARD_READ_ONLY', '0') === '1';
 </div>
 
 <div class="toast" data-toast role="status" aria-live="polite"></div>
-<script src="assets/js/dashboard.js" defer></script>
+<script src="assets/js/dashboard.js?v=2" defer></script>
 </body>
 </html>
