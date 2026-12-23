@@ -311,15 +311,12 @@ sftp_repair_content_permissions() {
 }
 
 sftp_apply_extra_user_acls() {
-  local domain=${1,,} record owner site_root file rec_domain rec_en eu folder target_dir walk segment
+  local domain=${1,,} record owner site_root file rec_domain rec_en eu folder target_dir walk segment parent_path
+  local -a active_files=() segments=()
   [[ "$SERVERCTL_TEST_MODE" == 1 ]] && return 0
-  record=$(website_record_path "$domain")
-  [[ -f "$record" ]] || return 1
-  owner=$(record_get "$record" USER)
   site_root="$WEB_ROOT/$domain"
   [[ -d "$site_root/public" ]] || return 1
 
-  local -a active_files=()
   shopt -s nullglob
   for file in "$(sftp_users_dir)"/*.conf; do
     rec_domain=$(record_get "$file" DOMAIN || true)
@@ -330,6 +327,11 @@ sftp_apply_extra_user_acls() {
   done
   shopt -u nullglob
   ((${#active_files[@]} > 0)) || return 0
+
+  record=$(website_record_path "$domain")
+  [[ -f "$record" ]] || return 0
+  owner=$(record_get "$record" USER)
+  [[ -n "$owner" ]] || return 1
 
   has_command setfacl || die 'POSIX ACL tools (acl / setfacl) are required for additional SFTP users.' "$EXIT_SYSTEM"
   for file in "${active_files[@]}"; do
@@ -342,8 +344,9 @@ sftp_apply_extra_user_acls() {
       mkdir -p -- "$target_dir"
       if [[ -n "$folder" && "$folder" != . ]]; then
         walk="$site_root/public"
-        local IFS=/
-        for segment in $folder; do
+        IFS=/ read -r -a segments <<< "$folder"
+        for segment in "${segments[@]}"; do
+          [[ -n "$segment" ]] || continue
           walk="$walk/$segment"
           chown "$owner:www-data" "$walk"
           chmod 2750 "$walk"
@@ -353,22 +356,24 @@ sftp_apply_extra_user_acls() {
     if [[ -n "$folder" && "$folder" != . ]]; then
       walk="$site_root/public"
       setfacl -m "u:$eu:--x" "$walk"
-      local parent_path=${folder%/*}
+      parent_path=${folder%/*}
       if [[ "$parent_path" != "$folder" && -n "$parent_path" ]]; then
-        local IFS=/
-        for segment in $parent_path; do
+        IFS=/ read -r -a segments <<< "$parent_path"
+        for segment in "${segments[@]}"; do
+          [[ -n "$segment" ]] || continue
           walk="$walk/$segment"
           setfacl -m "u:$eu:--x" "$walk"
         done
       fi
     fi
-    find "$target_dir" -type d -exec setfacl -m "u:$owner:rwx,u:$eu:rwx,g::r-x,m::rwx" -d -m "u:$owner:rwx,u:$eu:rwx,g::r-x,o::---,m::rwx" {} +
+    find "$target_dir" -type d -exec setfacl -m "u::rwx,u:$owner:rwx,u:$eu:rwx,g::r-x,m::rwx,o::---,d:u::rwx,d:u:$owner:rwx,d:u:$eu:rwx,d:g::r-x,d:m::rwx,d:o::---" {} +
     find "$target_dir" -type f -exec setfacl -m "u:$owner:rwX,u:$eu:rwX,g::r-X,m::rwX" {} +
   done
 }
 
 sftp_remove_user_acl() {
-  local domain=${1,,} eu=$2 public="$WEB_ROOT/$1/public"
+  local domain=${1,,} eu=$2 public
+  public="$WEB_ROOT/$domain/public"
   [[ "$SERVERCTL_TEST_MODE" == 1 ]] && return 0
   [[ -d "$public" ]] || return 0
   has_command setfacl || return 0
@@ -844,7 +849,25 @@ sftp_user_add() {
   target_dir=$(web_document_root "$domain" "$folder")
   assert_safe_web_path "$target_dir"
 
-  mkdir -p -- "$(sftp_users_dir)" "$target_dir"
+  mkdir -p -- "$(sftp_users_dir)"
+  if [[ -n "$folder" && "$folder" != . ]]; then
+    local walk="$site_root/public" seg
+    local -a segs=()
+    IFS=/ read -r -a segs <<< "$folder"
+    for seg in "${segs[@]}"; do
+      [[ -n "$seg" ]] || continue
+      walk="$walk/$seg"
+      if [[ ! -d "$walk" ]]; then
+        mkdir -p -- "$walk"
+        if [[ "$SERVERCTL_TEST_MODE" != 1 ]]; then
+          chown "$owner:www-data" "$walk"
+          chmod 2750 "$walk"
+        fi
+      fi
+    done
+  else
+    mkdir -p -- "$target_dir"
+  fi
   if [[ "$SERVERCTL_TEST_MODE" != 1 ]]; then
     run_cmd useradd --system --home-dir "$site_root" --no-create-home --shell /usr/sbin/nologin --user-group "$username"
   fi
