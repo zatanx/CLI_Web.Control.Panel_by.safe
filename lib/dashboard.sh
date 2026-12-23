@@ -663,6 +663,7 @@ dashboard_nginx_stage_test() {
   mkdir -p -- "$(dirname "$stage_file")"
   cp -- "$candidate" "$stage_file"
   find "$stage/nginx" -type f -name '*.conf' -exec sed -i "s#/etc/nginx/#$stage/nginx/#g" {} +
+  nginx_stage_link_runtime_dirs "$stage/nginx"
   if [[ "$SERVERCTL_TEST_MODE" == 1 ]]; then
     test_out='nginx: configuration file test skipped (test mode)'
     rc=0

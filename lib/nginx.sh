@@ -281,6 +281,20 @@ nginx_render_tuning() {
   printf '# Managed by serverctl.\nkeepalive_timeout %s;\nclient_max_body_size %s;\ngzip %s;\nclient_body_timeout %s;\nclient_header_timeout %s;\nsend_timeout %s;\n' "$keepalive" "$body" "$gzip" "$body_timeout" "$header_timeout" "$send_timeout"
 }
 
+nginx_stage_link_runtime_dirs() {
+  local stage_nginx=$1
+  if [[ ! -e "$stage_nginx/modules" ]]; then
+    if [[ -d /usr/lib/nginx/modules ]]; then
+      ln -s /usr/lib/nginx/modules "$stage_nginx/modules"
+    elif [[ -d /usr/share/nginx/modules ]]; then
+      ln -s /usr/share/nginx/modules "$stage_nginx/modules"
+    fi
+  fi
+  if [[ ! -e "$stage_nginx/logs" && -d /var/log/nginx ]]; then
+    ln -s /var/log/nginx "$stage_nginx/logs"
+  fi
+}
+
 nginx_apply_candidate() {
   local candidate=$1 destination=$2 action=$3 stage stage_file diff_output
   nginx_backup_config
@@ -289,6 +303,7 @@ nginx_apply_candidate() {
   while IFS= read -r -d '' link; do target=$(readlink "$link"); if [[ "$target" == /etc/nginx/* ]]; then ln -sfn "$stage/nginx/${target#/etc/nginx/}" "$link"; fi; done < <(find "$stage/nginx" -type l -print0)
   stage_file="$stage/nginx/${destination#$(root_path /etc/nginx)/}"; mkdir -p -- "$(dirname "$stage_file")"; cp -- "$candidate" "$stage_file"
   find "$stage/nginx" -type f -name '*.conf' -exec sed -i "s#/etc/nginx/#$stage/nginx/#g" {} +
+  nginx_stage_link_runtime_dirs "$stage/nginx"
   nginx -t -p "$stage/nginx/" -c "$stage/nginx/nginx.conf" || { rm -rf -- "$stage"; die 'Candidate Nginx configuration is invalid; nothing was applied.' "$EXIT_VALIDATION"; }
   diff_output=$(diff -u -- "$destination" "$candidate" 2>/dev/null || true); printf '%s\n' "${diff_output:-[new configuration file]}"
   confirm 'Apply this validated Nginx configuration change?' || { rm -rf -- "$stage"; die 'Cancelled.' "$EXIT_GENERAL"; }
