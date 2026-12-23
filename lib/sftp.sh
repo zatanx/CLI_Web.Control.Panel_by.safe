@@ -2,6 +2,8 @@
 
 SFTP_CONFIG_FILE="$(root_path /etc/ssh/sshd_config.d/10-serverctl-sftp.conf)"
 SFTP_LEGACY_CONFIG_FILE="$(root_path /etc/ssh/sshd_config.d/59-serverctl-sftp.conf)"
+SFTP_KEYS_DIR="$(root_path /etc/ssh/serverctl-authorized-keys)"
+SFTP_MAX_KEYS=20
 
 cmd_sftp() {
   local sub=${1:-}; shift || true
@@ -10,8 +12,148 @@ cmd_sftp() {
     password) sftp_password "$@" ;;
     enable) sftp_enable "$@" ;;
     disable) sftp_disable "$@" ;;
-    *) die 'Usage: serverctl sftp <list|password|enable|disable>' "$EXIT_INVALID_ARGUMENT" ;;
+    auth-mode) sftp_auth_mode "$@" ;;
+    key) cmd_sftp_key "$@" ;;
+    repair-permissions) sftp_repair_permissions "$@" ;;
+    *) die 'Usage: serverctl sftp <list|password|enable|disable|auth-mode|key|repair-permissions>' "$EXIT_INVALID_ARGUMENT" ;;
   esac
+}
+
+cmd_sftp_key() {
+  local sub=${1:-}; shift || true
+  case "$sub" in
+    list) sftp_key_list "$@" ;;
+    add) sftp_key_add "$@" ;;
+    remove) sftp_key_remove "$@" ;;
+    *) die 'Usage: serverctl sftp key <list DOMAIN|add DOMAIN [--label LABEL] [--stdin|--key-file FILE|PUBLIC_KEY]|remove DOMAIN KEY_ID>' "$EXIT_INVALID_ARGUMENT" ;;
+  esac
+}
+
+sftp_keys_file() {
+  printf '%s/%s' "$SFTP_KEYS_DIR" "$1"
+}
+
+sftp_valid_auth_mode() {
+  [[ "${1:-}" == password+key || "${1:-}" == key-only ]]
+}
+
+sftp_get_auth_mode() {
+  local record=$1 mode
+  mode=$(record_get "$record" SFTP_AUTH_MODE || printf password+key)
+  if [[ "$mode" == key-only ]]; then
+    printf 'key-only'
+  else
+    printf 'password+key'
+  fi
+}
+
+sftp_valid_key_id() {
+  [[ "${1:-}" =~ ^key_[a-f0-9]{16}$ ]]
+}
+
+sftp_valid_key_type() {
+  case "${1:-}" in
+    ssh-ed25519|ssh-rsa|ecdsa-sha2-nistp256|ecdsa-sha2-nistp384|ecdsa-sha2-nistp521|sk-ssh-ed25519@openssh.com|sk-ecdsa-sha2-nistp256@openssh.com) return 0 ;;
+    *) return 1 ;;
+  esac
+}
+
+sftp_sanitize_key_label() {
+  local raw=${1:-}
+  raw=$(printf '%s' "$raw" | tr '\r\n\t' '   ' | sed -E 's/[^A-Za-z0-9._@: ()\/-]+//g; s/^[[:space:]]+//; s/[[:space:]]+$//; s/[[:space:]]+/ /g')
+  printf '%s' "${raw:0:64}"
+}
+
+sftp_key_id_for() {
+  local payload="$1 $2" hash
+  if has_command sha256sum; then
+    hash=$(printf '%s' "$payload" | sha256sum | awk '{print substr($1,1,16)}')
+  elif has_command openssl; then
+    hash=$(printf '%s' "$payload" | openssl dgst -sha256 | awk '{print substr($NF,1,16)}')
+  else
+    die 'sha256sum or openssl is required to manage SSH keys.' "$EXIT_SYSTEM"
+  fi
+  printf 'key_%s' "$hash"
+}
+
+sftp_key_fingerprint_for() {
+  local key_type=$1 key_body=$2 fp=''
+  if has_command base64 && has_command openssl; then
+    fp=$(printf '%s' "$key_body" | base64 -d 2>/dev/null | openssl dgst -sha256 -binary 2>/dev/null | base64 2>/dev/null | tr -d '=\r\n' || true)
+    if [[ -n "$fp" ]]; then
+      printf 'SHA256:%s' "$fp"
+      return 0
+    fi
+  fi
+  if has_command ssh-keygen; then
+    local tmp
+    tmp=$(mktemp "$STATE_DIR/.sftp-fp.XXXXXX")
+    printf '%s %s\n' "$key_type" "$key_body" > "$tmp"
+    fp=$(ssh-keygen -lf "$tmp" 2>/dev/null | awk '{print $2}' || true)
+    rm -f -- "$tmp"
+    if [[ -n "$fp" ]]; then
+      printf '%s' "$fp"
+      return 0
+    fi
+  fi
+  printf 'SHA256:unavailable'
+}
+
+sftp_key_preview_for() {
+  local key_type=$1 key_body=$2 len=${#2}
+  if ((len > 28)); then
+    printf '%s %s...%s' "$key_type" "${key_body:0:14}" "${key_body: -10}"
+  else
+    printf '%s %s' "$key_type" "$key_body"
+  fi
+}
+
+sftp_key_count() {
+  local user=$1 file count=0 line ktype kbody krest
+  file=$(sftp_keys_file "$user")
+  [[ -f "$file" ]] || { printf '0'; return 0; }
+  while IFS= read -r line || [[ -n "$line" ]]; do
+    line=${line%$'\r'}
+    [[ -n "$line" && "$line" != \#* ]] || continue
+    read -r ktype kbody krest <<< "$line"
+    sftp_valid_key_type "$ktype" && [[ -n "$kbody" ]] || continue
+    count=$((count + 1))
+  done < "$file"
+  printf '%d' "$count"
+}
+
+sftp_ensure_keys_dir() {
+  mkdir -p -- "$SFTP_KEYS_DIR"
+  chmod 0755 "$SFTP_KEYS_DIR"
+  if [[ "$SERVERCTL_TEST_MODE" != 1 ]]; then
+    chown root:root "$SFTP_KEYS_DIR"
+  fi
+}
+
+sftp_keys_json() {
+  local user=$1 file line ktype kbody klabel kid fp preview first=1
+  file=$(sftp_keys_file "$user")
+  printf '['
+  if [[ -f "$file" ]]; then
+    while IFS= read -r line || [[ -n "$line" ]]; do
+      line=${line%$'\r'}
+      [[ -n "$line" && "$line" != \#* ]] || continue
+      read -r ktype kbody klabel <<< "$line"
+      sftp_valid_key_type "$ktype" && [[ -n "$kbody" ]] || continue
+      klabel=$(sftp_sanitize_key_label "$klabel")
+      [[ -n "$klabel" ]] || klabel='SSH Key'
+      kid=$(sftp_key_id_for "$ktype" "$kbody")
+      fp=$(sftp_key_fingerprint_for "$ktype" "$kbody")
+      preview=$(sftp_key_preview_for "$ktype" "$kbody")
+      ((first)) || printf ','
+      first=0
+      printf '{"id":%s,"type":%s,"label":%s,"fingerprint":%s,"preview":%s}' \
+        "$(dashboard_json_string "$kid")" "$(dashboard_json_string "$ktype")" \
+        "$(dashboard_json_string "$klabel")" "$(dashboard_json_string "$fp")" \
+        "$(dashboard_json_string "$preview")"
+    done < "$file"
+  fi
+  printf ']'
 }
 
 sftp_generate_password() {
@@ -64,13 +206,15 @@ sftp_restore_site_permissions() {
 }
 
 sftp_render_entry() {
-  local user=$1 site_root=$2
+  local user=$1 site_root=$2 auth_mode=${3:-password+key} pass_auth=yes
+  [[ "$auth_mode" == key-only ]] && pass_auth=no
   cat <<EOF
 
 Match User $user
     ChrootDirectory $site_root
     ForceCommand internal-sftp -d /public -u 0027
-    PasswordAuthentication yes
+    AuthorizedKeysFile /etc/ssh/serverctl-authorized-keys/%u
+    PasswordAuthentication $pass_auth
     PubkeyAuthentication yes
     PermitTTY no
     AllowTcpForwarding no
@@ -80,29 +224,31 @@ EOF
 }
 
 sftp_render_config() {
-  local extra_domain=${1:-} extra_user=${2:-} extra_root=${3:-} skip_domain=${4:-}
-  local file domain user enabled
+  local extra_domain=${1:-} extra_user=${2:-} extra_root=${3:-} skip_domain=${4:-} extra_auth_mode=${5:-password+key}
+  local file domain user enabled auth_mode
   printf '# Managed by serverctl. SFTP-only website accounts.\n'
   shopt -s nullglob
   for file in "$STATE_DIR"/websites/*.conf; do
     domain=$(record_get "$file" DOMAIN); [[ "$domain" == "$skip_domain" ]] && continue
     enabled=$(record_get "$file" SFTP_ENABLED || printf no); [[ "$enabled" == yes ]] || continue
     user=$(record_get "$file" USER)
-    sftp_render_entry "$user" "$WEB_ROOT/$domain"
+    auth_mode=$(sftp_get_auth_mode "$file")
+    sftp_render_entry "$user" "$WEB_ROOT/$domain" "$auth_mode"
   done
   shopt -u nullglob
   if [[ -n "$extra_domain" && "$extra_domain" != "$skip_domain" ]]; then
-    sftp_render_entry "$extra_user" "$extra_root"
+    sftp_render_entry "$extra_user" "$extra_root" "$extra_auth_mode"
   fi
   printf '\nMatch all\n'
 }
 
 sftp_apply_config() {
-  local extra_domain=${1:-} extra_user=${2:-} extra_root=${3:-} skip_domain=${4:-}
+  local extra_domain=${1:-} extra_user=${2:-} extra_root=${3:-} skip_domain=${4:-} extra_auth_mode=${5:-password+key}
   local candidate had_config=0
+  sftp_ensure_keys_dir
   [[ -e "$SFTP_CONFIG_FILE" || -L "$SFTP_CONFIG_FILE" ]] && had_config=1
   candidate=$(mktemp "$STATE_DIR/.sftp-config.XXXXXX")
-  sftp_render_config "$extra_domain" "$extra_user" "$extra_root" "$skip_domain" > "$candidate"
+  sftp_render_config "$extra_domain" "$extra_user" "$extra_root" "$skip_domain" "$extra_auth_mode" > "$candidate"
   ROLLBACK_FILES=()
   backup_config_file "$SFTP_CONFIG_FILE"
   backup_config_file "$SFTP_LEGACY_CONFIG_FILE"
@@ -121,25 +267,30 @@ sftp_apply_config() {
 
 sftp_list() {
   require_root
-  printf '%-32s %-24s %-8s %s\n' WEBSITE USER ENABLED ROOT
-  local file domain user enabled
+  printf '%-32s %-24s %-8s %-14s %-6s %s\n' WEBSITE USER ENABLED AUTH_MODE KEYS ROOT
+  local file domain user enabled auth_mode key_count
   shopt -s nullglob
   for file in "$STATE_DIR"/websites/*.conf; do
-    domain=$(record_get "$file" DOMAIN); user=$(record_get "$file" USER); enabled=$(record_get "$file" SFTP_ENABLED || printf no)
-    printf '%-32s %-24s %-8s %s\n' "$domain" "$user" "$enabled" "$WEB_ROOT/$domain"
+    domain=$(record_get "$file" DOMAIN); user=$(record_get "$file" USER)
+    enabled=$(record_get "$file" SFTP_ENABLED || printf no)
+    auth_mode=$(sftp_get_auth_mode "$file")
+    key_count=$(sftp_key_count "$user")
+    printf '%-32s %-24s %-8s %-14s %-6s %s\n' "$domain" "$user" "$enabled" "$auth_mode" "$key_count" "$WEB_ROOT/$domain"
   done
   shopt -u nullglob
 }
 
 sftp_password() {
   require_root
-  local domain=${1:-} record user password enabled
+  local domain=${1:-} record user password enabled auth_mode
   (($# == 1)) || die 'Usage: serverctl sftp password DOMAIN' "$EXIT_INVALID_ARGUMENT"
   domain=${domain,,}
   validate_site_name "$domain" || die 'Invalid domain or IP address.' "$EXIT_VALIDATION"
   website_exists "$domain" || die 'Website not found.' "$EXIT_VALIDATION"
   record=$(website_record_path "$domain"); user=$(record_get "$record" USER); enabled=$(record_get "$record" SFTP_ENABLED || printf no)
+  auth_mode=$(sftp_get_auth_mode "$record")
   [[ "$enabled" == yes ]] || die "SFTP is disabled for $domain. Enable it first." "$EXIT_VALIDATION"
+  [[ "$auth_mode" != key-only ]] || die "SFTP for $domain is in SSH Key Only mode. Switch to Password + SSH Key before resetting the password." "$EXIT_VALIDATION"
   password=$(sftp_generate_password); sftp_set_password "$user" "$password" || die 'Unable to set the SFTP password.' "$EXIT_SYSTEM"
   ok "SFTP password reset for $domain."
   printf 'SFTP User: %s\nPassword:  %s\nHost:      %s\nPort:      %s\nPath:      /public\n' "$user" "$password" "$domain" "$SSH_PORT"
@@ -147,13 +298,18 @@ sftp_password() {
 
 sftp_enable() {
   require_root
-  local domain=${1:-} record user password old_enabled
+  local domain=${1:-} record user password old_enabled auth_mode key_count
   (($# == 1)) || die 'Usage: serverctl sftp enable DOMAIN' "$EXIT_INVALID_ARGUMENT"
   domain=${domain,,}
   validate_site_name "$domain" || die 'Invalid domain or IP address.' "$EXIT_VALIDATION"
   website_exists "$domain" || die 'Website not found.' "$EXIT_VALIDATION"
   record=$(website_record_path "$domain"); user=$(record_get "$record" USER); old_enabled=$(record_get "$record" SFTP_ENABLED || printf no)
-  password=$(sftp_generate_password)
+  auth_mode=$(sftp_get_auth_mode "$record")
+  key_count=$(sftp_key_count "$user")
+  if [[ "$auth_mode" == key-only && "$key_count" -eq 0 ]]; then
+    auth_mode=password+key
+    update_record_value "$record" SFTP_AUTH_MODE "$auth_mode"
+  fi
   sftp_prepare_site "$user" "$WEB_ROOT/$domain" || die 'Unable to prepare the website root for SFTP.' "$EXIT_SYSTEM"
   update_record_value "$record" SFTP_ENABLED yes
   if ! sftp_apply_config; then
@@ -161,6 +317,12 @@ sftp_enable() {
     [[ "$old_enabled" == yes ]] || sftp_restore_site_permissions "$user" "$WEB_ROOT/$domain" || true
     die 'Unable to validate or reload SSH SFTP configuration.' "$EXIT_VALIDATION"
   fi
+  if [[ "$auth_mode" == key-only ]]; then
+    ok "SFTP enabled for $domain (SSH Key Only)."
+    printf 'SFTP User: %s\nAuth Mode: key-only\nHost:      %s\nPort:      %s\nPath:      /public\n' "$user" "$domain" "$SSH_PORT"
+    return 0
+  fi
+  password=$(sftp_generate_password)
   sftp_set_password "$user" "$password" || die 'Unable to set the SFTP password.' "$EXIT_SYSTEM"
   ok "SFTP enabled for $domain."
   printf 'SFTP User: %s\nPassword:  %s\nHost:      %s\nPort:      %s\nPath:      /public\n' "$user" "$password" "$domain" "$SSH_PORT"
@@ -182,4 +344,217 @@ sftp_disable() {
   passwd -l "$user" >/dev/null 2>&1 || true
   sftp_restore_site_permissions "$user" "$WEB_ROOT/$domain" || true
   ok "SFTP disabled for $domain."
+}
+
+sftp_auth_mode() {
+  require_root
+  local domain=${1:-} mode=${2:-} record user enabled old_mode key_count
+  (($# == 2)) || die 'Usage: serverctl sftp auth-mode DOMAIN <password+key|key-only>' "$EXIT_INVALID_ARGUMENT"
+  domain=${domain,,}
+  validate_site_name "$domain" || die 'Invalid domain or IP address.' "$EXIT_VALIDATION"
+  sftp_valid_auth_mode "$mode" || die 'Auth mode must be password+key or key-only.' "$EXIT_VALIDATION"
+  website_exists "$domain" || die 'Website not found.' "$EXIT_VALIDATION"
+  record=$(website_record_path "$domain")
+  user=$(record_get "$record" USER)
+  enabled=$(record_get "$record" SFTP_ENABLED || printf no)
+  old_mode=$(sftp_get_auth_mode "$record")
+  if [[ "$mode" == key-only ]]; then
+    key_count=$(sftp_key_count "$user")
+    ((key_count > 0)) || die 'Add at least one SSH public key before enabling SSH Key Only mode.' "$EXIT_VALIDATION"
+  fi
+  update_record_value "$record" SFTP_AUTH_MODE "$mode"
+  if [[ "$enabled" == yes ]]; then
+    if ! sftp_apply_config; then
+      update_record_value "$record" SFTP_AUTH_MODE "$old_mode"
+      die 'Unable to validate or reload SSH SFTP configuration.' "$EXIT_VALIDATION"
+    fi
+  fi
+  audit_event 'sftp auth-mode' SUCCESS "domain=$domain mode=$mode"
+  ok "SFTP authentication mode for $domain set to $mode."
+}
+
+sftp_key_list() {
+  require_root
+  local domain=${1:-} record user file line ktype kbody klabel kid fp
+  (($# == 1)) || die 'Usage: serverctl sftp key list DOMAIN' "$EXIT_INVALID_ARGUMENT"
+  domain=${domain,,}
+  validate_site_name "$domain" || die 'Invalid domain or IP address.' "$EXIT_VALIDATION"
+  website_exists "$domain" || die 'Website not found.' "$EXIT_VALIDATION"
+  record=$(website_record_path "$domain")
+  user=$(record_get "$record" USER)
+  file=$(sftp_keys_file "$user")
+  printf '%-22s %-20s %-48s %s\n' KEY_ID TYPE FINGERPRINT LABEL
+  [[ -f "$file" ]] || return 0
+  while IFS= read -r line || [[ -n "$line" ]]; do
+    line=${line%$'\r'}
+    [[ -n "$line" && "$line" != \#* ]] || continue
+    read -r ktype kbody klabel <<< "$line"
+    sftp_valid_key_type "$ktype" && [[ -n "$kbody" ]] || continue
+    klabel=$(sftp_sanitize_key_label "$klabel")
+    [[ -n "$klabel" ]] || klabel='SSH Key'
+    kid=$(sftp_key_id_for "$ktype" "$kbody")
+    fp=$(sftp_key_fingerprint_for "$ktype" "$kbody")
+    printf '%-22s %-20s %-48s %s\n' "$kid" "$ktype" "$fp" "$klabel"
+  done < "$file"
+}
+
+sftp_key_add() {
+  require_root
+  local domain=${1:-} label='' raw_key='' key_file='' use_stdin=0
+  [[ -n "$domain" ]] || die 'Usage: serverctl sftp key add DOMAIN [--label LABEL] [--stdin|--key-file FILE|PUBLIC_KEY]' "$EXIT_INVALID_ARGUMENT"
+  shift || true
+  domain=${domain,,}
+  validate_site_name "$domain" || die 'Invalid domain or IP address.' "$EXIT_VALIDATION"
+  website_exists "$domain" || die 'Website not found.' "$EXIT_VALIDATION"
+  while (($#)); do
+    case "$1" in
+      --label) (($# >= 2)) || die '--label requires a value.' "$EXIT_INVALID_ARGUMENT"; label=$2; shift 2 ;;
+      --stdin) use_stdin=1; shift ;;
+      --key-file) (($# >= 2)) || die '--key-file requires a path.' "$EXIT_INVALID_ARGUMENT"; key_file=$2; shift 2 ;;
+      *)
+        [[ -z "$raw_key" ]] || die "Unexpected argument: $1" "$EXIT_INVALID_ARGUMENT"
+        raw_key=$1; shift
+        ;;
+    esac
+  done
+  if ((use_stdin)); then
+    IFS= read -r raw_key || true
+  elif [[ -n "$key_file" ]]; then
+    [[ -f "$key_file" && ! -L "$key_file" ]] || die 'SSH public key file not found.' "$EXIT_VALIDATION"
+    IFS= read -r raw_key < "$key_file" || true
+  fi
+  raw_key=${raw_key%$'\r'}
+  raw_key=$(printf '%s' "$raw_key" | sed -E 's/^[[:space:]]+//; s/[[:space:]]+$//')
+  [[ -n "$raw_key" ]] || die 'SSH public key is required.' "$EXIT_VALIDATION"
+  ((${#raw_key} <= 8192)) || die 'SSH public key is too long.' "$EXIT_VALIDATION"
+  [[ "$raw_key" != *$'\n'* && "$raw_key" != *$'\r'* ]] || die 'SSH public key must be a single line.' "$EXIT_VALIDATION"
+
+  local ktype kbody kcomment
+  read -r ktype kbody kcomment <<< "$raw_key"
+  sftp_valid_key_type "$ktype" || die 'Unsupported SSH key type. Use ssh-ed25519, ssh-rsa, ecdsa-sha2-nistp256/384/521, or sk-* keys.' "$EXIT_VALIDATION"
+  ((${#kbody} >= 32 && ${#kbody} <= 4096)) && [[ "$kbody" =~ ^[A-Za-z0-9+/]+={0,2}$ ]] || die 'Invalid SSH public key payload.' "$EXIT_VALIDATION"
+
+  if [[ "$SERVERCTL_TEST_MODE" != 1 ]] && has_command ssh-keygen; then
+    local val_tmp
+    val_tmp=$(mktemp "$STATE_DIR/.sftp-keyval.XXXXXX")
+    printf '%s %s\n' "$ktype" "$kbody" > "$val_tmp"
+    if ! ssh-keygen -lf "$val_tmp" >/dev/null 2>&1; then
+      rm -f -- "$val_tmp"
+      die 'SSH public key failed ssh-keygen validation.' "$EXIT_VALIDATION"
+    fi
+    rm -f -- "$val_tmp"
+  fi
+
+  label=$(sftp_sanitize_key_label "${label:-$kcomment}")
+  [[ -n "$label" ]] || label='SSH Key'
+
+  local record user enabled file new_id existing_count=0 line etype ebody erest eid tmp
+  record=$(website_record_path "$domain")
+  user=$(record_get "$record" USER)
+  enabled=$(record_get "$record" SFTP_ENABLED || printf no)
+  file=$(sftp_keys_file "$user")
+  new_id=$(sftp_key_id_for "$ktype" "$kbody")
+
+  tmp=$(mktemp "$STATE_DIR/.sftp-keys.XXXXXX")
+  if [[ -f "$file" ]]; then
+    while IFS= read -r line || [[ -n "$line" ]]; do
+      line=${line%$'\r'}
+      [[ -n "$line" && "$line" != \#* ]] || continue
+      read -r etype ebody erest <<< "$line"
+      sftp_valid_key_type "$etype" && [[ -n "$ebody" ]] || continue
+      eid=$(sftp_key_id_for "$etype" "$ebody")
+      if [[ "$eid" == "$new_id" ]]; then
+        rm -f -- "$tmp"
+        die 'This SSH public key is already added for this SFTP user.' "$EXIT_VALIDATION"
+      fi
+      existing_count=$((existing_count + 1))
+      printf '%s\n' "$line" >> "$tmp"
+    done < "$file"
+  fi
+  if ((existing_count >= SFTP_MAX_KEYS)); then
+    rm -f -- "$tmp"
+    die "Maximum of $SFTP_MAX_KEYS SSH public keys per SFTP account reached." "$EXIT_VALIDATION"
+  fi
+  printf '%s %s %s\n' "$ktype" "$kbody" "$label" >> "$tmp"
+
+  sftp_ensure_keys_dir
+  atomic_write "$file" 0644 root root < "$tmp"
+  rm -f -- "$tmp"
+
+  if [[ "$enabled" == yes ]]; then
+    if [[ ! -f "$SFTP_CONFIG_FILE" ]] || ! grep -qs 'AuthorizedKeysFile /etc/ssh/serverctl-authorized-keys/%u' "$SFTP_CONFIG_FILE"; then
+      sftp_apply_config || die 'SSH key was saved, but reloading SSH SFTP configuration failed.' "$EXIT_SYSTEM"
+    fi
+  fi
+  audit_event 'sftp key add' SUCCESS "domain=$domain key_id=$new_id"
+  ok "SSH public key added for $domain ($new_id)."
+}
+
+sftp_key_remove() {
+  require_root
+  local domain=${1:-} key_id=${2:-} record user auth_mode file line etype ebody erest eid found=0 remaining=0 tmp
+  (($# == 2)) || die 'Usage: serverctl sftp key remove DOMAIN KEY_ID' "$EXIT_INVALID_ARGUMENT"
+  domain=${domain,,}
+  validate_site_name "$domain" || die 'Invalid domain or IP address.' "$EXIT_VALIDATION"
+  sftp_valid_key_id "$key_id" || die 'Invalid SSH key ID.' "$EXIT_VALIDATION"
+  website_exists "$domain" || die 'Website not found.' "$EXIT_VALIDATION"
+  record=$(website_record_path "$domain")
+  user=$(record_get "$record" USER)
+  auth_mode=$(sftp_get_auth_mode "$record")
+  file=$(sftp_keys_file "$user")
+  [[ -f "$file" ]] || die "SSH public key not found: $key_id" "$EXIT_VALIDATION"
+
+  tmp=$(mktemp "$STATE_DIR/.sftp-keys.XXXXXX")
+  while IFS= read -r line || [[ -n "$line" ]]; do
+    line=${line%$'\r'}
+    [[ -n "$line" && "$line" != \#* ]] || continue
+    read -r etype ebody erest <<< "$line"
+    sftp_valid_key_type "$etype" && [[ -n "$ebody" ]] || continue
+    eid=$(sftp_key_id_for "$etype" "$ebody")
+    if [[ "$eid" == "$key_id" ]]; then
+      found=1
+      continue
+    fi
+    remaining=$((remaining + 1))
+    printf '%s\n' "$line" >> "$tmp"
+  done < "$file"
+
+  if ((found == 0)); then
+    rm -f -- "$tmp"
+    die "SSH public key not found: $key_id" "$EXIT_VALIDATION"
+  fi
+  if ((remaining == 0)) && [[ "$auth_mode" == key-only ]]; then
+    rm -f -- "$tmp"
+    die 'Cannot remove the last SSH key while SSH Key Only mode is active. Switch to Password + SSH Key first.' "$EXIT_VALIDATION"
+  fi
+  if ((remaining == 0)); then
+    rm -f -- "$tmp" "$file"
+  else
+    sftp_ensure_keys_dir
+    atomic_write "$file" 0644 root root < "$tmp"
+    rm -f -- "$tmp"
+  fi
+  audit_event 'sftp key remove' SUCCESS "domain=$domain key_id=$key_id remaining=$remaining"
+  ok "SSH public key removed from $domain ($key_id)."
+}
+
+sftp_repair_permissions() {
+  require_root
+  local domain=${1:-} record user enabled site_root
+  (($# == 1)) || die 'Usage: serverctl sftp repair-permissions DOMAIN' "$EXIT_INVALID_ARGUMENT"
+  domain=${domain,,}
+  validate_site_name "$domain" || die 'Invalid domain or IP address.' "$EXIT_VALIDATION"
+  website_exists "$domain" || die 'Website not found.' "$EXIT_VALIDATION"
+  record=$(website_record_path "$domain")
+  user=$(record_get "$record" USER)
+  enabled=$(record_get "$record" SFTP_ENABLED || printf no)
+  site_root="$WEB_ROOT/$domain"
+  [[ -d "$site_root/public" ]] || die "Website public directory not found: $site_root/public" "$EXIT_SYSTEM"
+  if [[ "$enabled" == yes ]]; then
+    sftp_prepare_site "$user" "$site_root" || die 'Unable to repair SFTP and web permissions.' "$EXIT_SYSTEM"
+  else
+    sftp_restore_site_permissions "$user" "$site_root" || die 'Unable to repair web permissions.' "$EXIT_SYSTEM"
+  fi
+  audit_event 'sftp repair-permissions' SUCCESS "domain=$domain"
+  ok "Permissions repaired for $domain ($site_root/public)."
 }

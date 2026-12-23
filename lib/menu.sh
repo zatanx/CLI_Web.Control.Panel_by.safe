@@ -208,15 +208,20 @@ menu_remove_website() { local domain; website_list; printf '\nDomain to remove (
 menu_enable_ssl() { local domain email; printf 'Domain (blank to return): '; read -r domain; [[ -n "$domain" ]] || return; printf 'Let\x27s Encrypt email (optional): '; read -r email; if [[ -n "$email" ]]; then menu_exec ssl enable "$domain" --email "$email"; else menu_exec ssl enable "$domain"; fi; menu_pause; }
 
 menu_sftp() {
-  local choice domain
+  local choice domain mode key_id label pubkey
   while true; do
-    printf '\n========================================\n           SFTP USERS\n========================================\n\n  1. List SFTP Users\n  2. Reset Password\n  3. Enable SFTP\n  4. Disable SFTP\n\n  0. Back\n========================================\nSelect option: '
+    printf '\n========================================\n           SFTP USERS\n========================================\n\n  1. List SFTP Users\n  2. Reset Password\n  3. Enable SFTP\n  4. Disable SFTP\n  5. Set Auth Mode (password+key / key-only)\n  6. List SSH Public Keys\n  7. Add SSH Public Key\n  8. Remove SSH Public Key\n  9. Repair SFTP Permissions\n\n  0. Back\n========================================\nSelect option: '
     read -r choice
     case "$choice" in
       1) menu_exec sftp list; menu_pause ;;
       2) printf 'Website: '; read -r domain; [[ -n "$domain" ]] && menu_exec sftp password "$domain"; menu_pause ;;
       3) printf 'Website: '; read -r domain; [[ -n "$domain" ]] && menu_exec sftp enable "$domain"; menu_pause ;;
       4) printf 'Website: '; read -r domain; [[ -n "$domain" ]] && menu_exec sftp disable "$domain"; menu_pause ;;
+      5) printf 'Website: '; read -r domain; printf 'Auth mode (password+key or key-only): '; read -r mode; [[ -n "$domain" && -n "$mode" ]] && menu_exec sftp auth-mode "$domain" "$mode"; menu_pause ;;
+      6) printf 'Website: '; read -r domain; [[ -n "$domain" ]] && menu_exec sftp key list "$domain"; menu_pause ;;
+      7) printf 'Website: '; read -r domain; printf 'Label (optional): '; read -r label; printf 'SSH public key: '; read -r pubkey; [[ -n "$domain" && -n "$pubkey" ]] && menu_exec sftp key add "$domain" --label "$label" "$pubkey"; menu_pause ;;
+      8) printf 'Website: '; read -r domain; printf 'Key ID (key_...): '; read -r key_id; [[ -n "$domain" && -n "$key_id" ]] && menu_exec sftp key remove "$domain" "$key_id"; menu_pause ;;
+      9) printf 'Website: '; read -r domain; [[ -n "$domain" ]] && menu_exec sftp repair-permissions "$domain"; menu_pause ;;
       0) return ;;
       *) warn 'Invalid option.' ;;
     esac

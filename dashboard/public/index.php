@@ -17,7 +17,7 @@ $read_only = dashboard_config('DASHBOARD_READ_ONLY', '0') === '1';
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <title>Web Server Manager</title>
     <link rel="icon" type="image/svg+xml" href="assets/favicon.svg">
-    <link rel="stylesheet" href="assets/css/dashboard.css">
+    <link rel="stylesheet" href="assets/css/dashboard.css?v=3">
 </head>
 <body data-api-url="api/index.php" data-csrf-token="<?= h($csrf) ?>" data-read-only="<?= $read_only ? '1' : '0' ?>">
 <div class="app-shell">
@@ -296,9 +296,71 @@ $read_only = dashboard_config('DASHBOARD_READ_ONLY', '0') === '1';
             </section>
 
             <section class="dashboard-section" data-panel="sftp">
-                <div class="section-heading"><div><h2>SFTP Users</h2><p class="muted">Per-website chrooted SFTP accounts. Passwords are shown once and never stored.</p></div><button class="button button-ghost" type="button" data-sftp-refresh>Refresh</button></div>
+                <div class="section-heading"><div><h2>SFTP Users</h2><p class="muted">Per-website chrooted SFTP accounts with SSH public key management, auth modes, connection profiles, and permission repair.</p></div><button class="button button-ghost" type="button" data-sftp-refresh>Refresh</button></div>
                 <section class="panel">
-                    <div class="table-wrap"><table><thead><tr><th>Website</th><th>User</th><th>Status</th><th>Port</th><th>Root</th><th>Actions</th></tr></thead><tbody data-sftp-list><tr><td colspan="6" class="empty-state">Loading…</td></tr></tbody></table></div>
+                    <div class="table-wrap"><table><thead><tr><th>Website</th><th>User</th><th>Status</th><th>Auth Mode</th><th>SSH Keys</th><th>Port</th><th>Actions</th></tr></thead><tbody data-sftp-list><tr><td colspan="7" class="empty-state">Loading…</td></tr></tbody></table></div>
+                </section>
+                <section class="panel section-spacer" data-sftp-manage hidden>
+                    <div class="panel-heading">
+                        <div>
+                            <h3 data-sftp-manage-title>Manage SFTP</h3>
+                            <p class="muted" data-sftp-manage-meta>—</p>
+                        </div>
+                        <div>
+                            <button class="button button-secondary" type="button" data-sftp-manage-connect>Connection Info</button>
+                            <button class="button button-secondary" type="button" data-sftp-manage-repair>Fix Permissions</button>
+                            <button class="button button-ghost" type="button" data-sftp-manage-close>Close</button>
+                        </div>
+                    </div>
+                    <div class="action-grid">
+                        <div class="sub-panel">
+                            <h4>Authentication Mode</h4>
+                            <p class="muted">Switch to <strong>SSH Key Only</strong> to disable password authentication in <code>sshd_config</code>. Requires at least one SSH key.</p>
+                            <form class="stack-form section-spacer-sm" data-sftp-auth-form>
+                                <label>Allowed login methods
+                                    <div class="inline-field">
+                                        <select data-sftp-auth-mode>
+                                            <option value="password+key">Password + SSH Key</option>
+                                            <option value="key-only">SSH Key Only (Password Disabled)</option>
+                                        </select>
+                                        <button class="button button-primary" type="submit">Save Mode</button>
+                                    </div>
+                                </label>
+                            </form>
+                            <div class="section-spacer">
+                                <h4>Upload Permission Repair</h4>
+                                <p class="muted">Fixes chroot ownership (<code>root:root 0755</code>), setgid inheritance (<code>user:www-data 2750</code>) on <code>/public</code>, and <code>www-data</code> group read/traverse permissions on uploaded files to prevent HTTP 403 errors.</p>
+                                <div class="button-row">
+                                    <button class="button button-secondary" type="button" data-sftp-manage-repair>Repair Permissions Now</button>
+                                </div>
+                            </div>
+                        </div>
+                        <form class="stack-form sub-panel" data-sftp-key-form>
+                            <h4>Add SSH Public Key</h4>
+                            <p class="muted">Keys are stored outside the chroot in root-managed <code>/etc/ssh/serverctl-authorized-keys/</code> (up to 20 keys per site).</p>
+                            <label>Label (optional)
+                                <input type="text" data-sftp-key-label maxlength="64" placeholder="e.g. MacBook Pro, GitHub Actions">
+                            </label>
+                            <label>OpenSSH Public Key
+                                <textarea class="sftp-key-input" data-sftp-key-value rows="4" maxlength="8192" required placeholder="ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAI... user@host"></textarea>
+                            </label>
+                            <div><button class="button button-primary" type="submit">Add SSH Key</button></div>
+                        </form>
+                    </div>
+                    <div class="sub-panel section-spacer">
+                        <div class="panel-heading">
+                            <div>
+                                <h4>Authorized SSH Keys <span class="badge badge-info" data-sftp-keys-count>0 / 20</span></h4>
+                                <p class="muted">Removing the last key is blocked while SSH Key Only mode is active.</p>
+                            </div>
+                        </div>
+                        <div class="table-wrap">
+                            <table>
+                                <thead><tr><th>Label</th><th>Type</th><th>Fingerprint</th><th>Key Preview</th><th>Actions</th></tr></thead>
+                                <tbody data-sftp-keys-list><tr><td colspan="5" class="empty-state">No SSH public keys configured.</td></tr></tbody>
+                            </table>
+                        </div>
+                    </div>
                 </section>
             </section>
 
@@ -482,7 +544,29 @@ $read_only = dashboard_config('DASHBOARD_READ_ONLY', '0') === '1';
     </section>
 </div>
 
+<div class="confirm-modal-backdrop" data-sftp-connect-modal hidden aria-hidden="true">
+    <section class="confirm-modal confirm-modal-wide" role="dialog" aria-modal="true" aria-labelledby="sftp-connect-title">
+        <h2 id="sftp-connect-title" data-sftp-connect-title>SFTP Connection Info</h2>
+        <p class="muted" data-sftp-connect-note>Connect using FileZilla, WinSCP, Cyberduck, or CLI without resetting your password.</p>
+        <div class="stack-form section-spacer-sm" data-sftp-connect-fields>
+            <label>Host<div class="inline-field"><input type="text" readonly data-sc-host><button class="button button-ghost button-small" type="button" data-copy-target="[data-sc-host]">Copy</button></div></label>
+            <div class="sftp-connect-grid">
+                <label>Port<div class="inline-field"><input type="text" readonly data-sc-port><button class="button button-ghost button-small" type="button" data-copy-target="[data-sc-port]">Copy</button></div></label>
+                <label>Remote Path<div class="inline-field"><input type="text" readonly data-sc-path><button class="button button-ghost button-small" type="button" data-copy-target="[data-sc-path]">Copy</button></div></label>
+            </div>
+            <label>Username<div class="inline-field"><input type="text" readonly data-sc-user><button class="button button-ghost button-small" type="button" data-copy-target="[data-sc-user]">Copy</button></div></label>
+            <label>SFTP URI<div class="inline-field"><input type="text" readonly data-sc-uri><button class="button button-ghost button-small" type="button" data-copy-target="[data-sc-uri]">Copy</button></div></label>
+            <label>CLI Command<div class="inline-field"><input type="text" readonly data-sc-cli><button class="button button-ghost button-small" type="button" data-copy-target="[data-sc-cli]">Copy</button></div></label>
+        </div>
+        <div class="confirm-modal-actions">
+            <button class="button button-secondary" type="button" data-sftp-export-filezilla>Download FileZilla (.xml)</button>
+            <button class="button button-secondary" type="button" data-sftp-connect-copy-all>Copy Summary</button>
+            <button class="button button-primary" type="button" data-sftp-connect-close>Close</button>
+        </div>
+    </section>
+</div>
+
 <div class="toast" data-toast role="status" aria-live="polite"></div>
-<script src="assets/js/dashboard.js?v=2" defer></script>
+<script src="assets/js/dashboard.js?v=3" defer></script>
 </body>
 </html>

@@ -490,20 +490,52 @@ dashboard_databases() {
 
 dashboard_sftp() {
   require_root
-  local file domain user enabled first=1
+  local file domain user enabled auth_mode doc_root key_count keys_json first=1
   printf '{"status":"success","data":['
   shopt -s nullglob
   for file in "$STATE_DIR"/websites/*.conf; do
     domain=$(record_get "$file" DOMAIN || true)
     user=$(record_get "$file" USER || true)
     enabled=$(record_get "$file" SFTP_ENABLED || printf no)
+    auth_mode=$(sftp_get_auth_mode "$file")
+    doc_root=$(record_get "$file" DOCUMENT_ROOT || printf '%s' "$WEB_ROOT/$domain/public")
+    key_count=$(sftp_key_count "$user")
+    keys_json=$(sftp_keys_json "$user")
     ((first)) || printf ','; first=0
-    printf '{"domain":%s,"user":%s,"enabled":%s,"root":%s,"port":%s}' \
+    printf '{"domain":%s,"user":%s,"enabled":%s,"auth_mode":%s,"root":%s,"path":"/public","document_root":%s,"port":%s,"key_count":%s,"keys":%s}' \
       "$(dashboard_json_string "$domain")" "$(dashboard_json_string "$user")" "$(dashboard_json_string "$enabled")" \
-      "$(dashboard_json_string "$WEB_ROOT/$domain")" "$(dashboard_json_number "$SSH_PORT")"
+      "$(dashboard_json_string "$auth_mode")" "$(dashboard_json_string "$WEB_ROOT/$domain")" \
+      "$(dashboard_json_string "$doc_root")" "$(dashboard_json_number "$SSH_PORT")" \
+      "$(dashboard_json_number "$key_count")" "$keys_json"
   done
   shopt -u nullglob
   printf ']}\n'
+}
+
+dashboard_sftp_key_add_from_stdin() {
+  local domain=${1:-} label=${2:-} tmpfile size rc=0
+  domain=${domain,,}
+  validate_site_name "$domain" || die 'Invalid domain or IP address.' "$EXIT_VALIDATION"
+  website_exists "$domain" || die 'Website not found.' "$EXIT_VALIDATION"
+  tmpfile=$(mktemp "$STATE_DIR/.sftp-key-XXXXXX")
+  chmod 0600 "$tmpfile"
+  head -c 8193 > "$tmpfile"
+  size=$(stat -c %s -- "$tmpfile" 2>/dev/null || printf 0)
+  if ((size == 0)); then
+    rm -f -- "$tmpfile"
+    die 'SSH public key cannot be empty.' "$EXIT_VALIDATION"
+  fi
+  if ((size > 8192)); then
+    rm -f -- "$tmpfile"
+    die 'SSH public key exceeds the 8 KB limit.' "$EXIT_VALIDATION"
+  fi
+  if [[ -n "$label" ]]; then
+    if job_run_in_root_namespace sftp key add "$domain" --label "$label" --key-file "$tmpfile"; then rc=0; else rc=$?; fi
+  else
+    if job_run_in_root_namespace sftp key add "$domain" --key-file "$tmpfile"; then rc=0; else rc=$?; fi
+  fi
+  rm -f -- "$tmpfile"
+  return "$rc"
 }
 
 dashboard_firewall() {
@@ -983,6 +1015,13 @@ dashboard_action() {
     sftp-enable) (($# == 1)) || die 'sftp-enable requires one domain.' "$EXIT_INVALID_ARGUMENT"; job_run_in_root_namespace sftp enable "$1" ;;
     sftp-disable) (($# == 1)) || die 'sftp-disable requires one domain.' "$EXIT_INVALID_ARGUMENT"; job_run_in_root_namespace sftp disable "$1" ;;
     sftp-password) (($# == 1)) || die 'sftp-password requires one domain.' "$EXIT_INVALID_ARGUMENT"; job_run_in_root_namespace sftp password "$1" ;;
+    sftp-auth-mode) (($# == 2)) || die 'sftp-auth-mode requires DOMAIN MODE.' "$EXIT_INVALID_ARGUMENT"; job_run_in_root_namespace sftp auth-mode "$1" "$2" ;;
+    sftp-key-add)
+      [[ "$#" -eq 3 && "${3:-}" == --key-stdin ]] || die 'sftp-key-add requires DOMAIN LABEL --key-stdin.' "$EXIT_INVALID_ARGUMENT"
+      dashboard_sftp_key_add_from_stdin "$1" "$2"
+      ;;
+    sftp-key-remove) (($# == 2)) || die 'sftp-key-remove requires DOMAIN KEY_ID.' "$EXIT_INVALID_ARGUMENT"; job_run_in_root_namespace sftp key remove "$1" "$2" ;;
+    sftp-repair-permissions) (($# == 1)) || die 'sftp-repair-permissions requires one domain.' "$EXIT_INVALID_ARGUMENT"; job_run_in_root_namespace sftp repair-permissions "$1" ;;
     update-check) (($# == 0)) || die 'update-check accepts no arguments.' "$EXIT_INVALID_ARGUMENT"; rm -f -- "$DASHBOARD_STATE_DIR/.snapshot-cache"; update_check ;;
     update-security) (($# == 0)) || die 'update-security accepts no arguments.' "$EXIT_INVALID_ARGUMENT"; job_enqueue update-security ;;
     update-all) (($# == 0)) || die 'update-all accepts no arguments.' "$EXIT_INVALID_ARGUMENT"; job_enqueue update-all ;;

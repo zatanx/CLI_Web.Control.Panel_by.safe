@@ -115,6 +115,7 @@ $requires_confirmation = in_array($action, [
     'php-fpm-reload', 'php-fpm-restart',
     'ssl-enable', 'database-create', 'database-remove',
     'sftp-enable', 'sftp-disable', 'sftp-password',
+    'sftp-auth-mode', 'sftp-key-add', 'sftp-key-remove', 'sftp-repair-permissions',
     'update-check', 'update-security', 'update-all', 'update-serverctl',
     'password-change', 'totp-add', 'totp-enable', 'totp-remove', 'totp-disable', 'dashboard-config-set', 'serverctl-config-set',
     'bot-protection-set', 'cron-add-website', 'cron-edit-website', 'cron-enable', 'cron-disable', 'cron-run', 'cron-delete',
@@ -157,6 +158,9 @@ $source_param = trim((string) ($_POST['source'] ?? 'any'));
 $block_type = trim((string) ($_POST['block_type'] ?? ''));
 $block_name = trim((string) ($_POST['block_name'] ?? ''));
 $block_content = str_replace("\r\n", "\n", (string) ($_POST['content'] ?? ''));
+$label_param = trim((string) ($_POST['label'] ?? ''));
+$public_key_param = trim(str_replace("\r\n", "\n", (string) ($_POST['public_key'] ?? '')));
+$key_id_param = trim((string) ($_POST['key_id'] ?? ''));
 
 $stdin_input = null;
 $cli_action = $action;
@@ -219,6 +223,10 @@ try {
             'nginx-block-test' => ['nginx-block-test', $block_type, $block_type === 'main' ? 'nginx.conf' : $block_name, '--content-stdin'],
             'nginx-block-save' => ['nginx-block-save', $block_type, $block_type === 'main' ? 'nginx.conf' : $block_name, '--content-stdin'],
             'firewall-add' => ['firewall-add', $port_param, $protocol_param, $source_param === '' ? 'any' : $source_param],
+            'sftp-auth-mode' => ['sftp-auth-mode', $target, $mode_param],
+            'sftp-key-add' => ['sftp-key-add', $target, $label_param, '--key-stdin'],
+            'sftp-key-remove' => ['sftp-key-remove', $target, $key_id_param],
+            'sftp-repair-permissions' => ['sftp-repair-permissions', $target],
             'dashboard-config-set' => ['dashboard-config-set', $key_param, $value_param],
             'serverctl-config-set' => ['serverctl-config-set', $key_param, $value_param],
             default => ($target === '' ? [$action] : [$action, $target]),
@@ -239,6 +247,13 @@ try {
             $audit_target = $key_param . '=' . $value_param;
         } elseif ($action === 'firewall-add') {
             $audit_target = $port_param . '/' . $protocol_param . '@' . ($source_param === '' ? 'any' : $source_param);
+        } elseif ($action === 'sftp-auth-mode') {
+            $audit_target = $target . ':' . $mode_param;
+        } elseif ($action === 'sftp-key-add') {
+            $stdin_input = $public_key_param;
+            $audit_target = $target . ($label_param !== '' ? ':' . $label_param : '');
+        } elseif ($action === 'sftp-key-remove') {
+            $audit_target = $target . ':' . $key_id_param;
         }
     }
 
@@ -262,7 +277,7 @@ try {
     if (in_array($action, ['website-add', 'database-create', 'sftp-enable', 'sftp-password'], true)) {
         $creds = [];
         foreach (preg_split('/\r?\n/', $stdout) ?: [] as $line) {
-            if (preg_match('/^(Database|SFTP User|User|Password|Host|Port|Path):\s*(.+)$/', trim($line), $cm)) {
+            if (preg_match('/^(Database|SFTP User|User|Password|Auth Mode|Host|Port|Path):\s*(.+)$/', trim($line), $cm)) {
                 $creds[$cm[1]] = trim($cm[2]);
             }
         }

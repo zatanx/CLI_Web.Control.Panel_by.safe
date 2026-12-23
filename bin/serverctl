@@ -58,6 +58,9 @@ Commands:
   database remove NAME [--yes] [--no-backup]
   database health [NAME]
   sftp list|password DOMAIN|enable DOMAIN|disable DOMAIN
+  sftp auth-mode DOMAIN <password+key|key-only>
+  sftp key list DOMAIN|add DOMAIN [--label LABEL] [--stdin|PUBLIC_KEY]|remove DOMAIN KEY_ID
+  sftp repair-permissions DOMAIN
   backup create [--all|--website DOMAIN|--database NAME]
   backup list
   backup verify ARCHIVE
