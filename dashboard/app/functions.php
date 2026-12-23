@@ -166,6 +166,8 @@ function dashboard_command(string $operation, array $arguments = [], bool $assum
             'bot-protection-set' => [3, 3],
             'cron-add-website' => [5, 5],
             'cron-edit-website' => [6, 6],
+            'cron-add-system' => [5, 5],
+            'cron-edit' => [6, 6],
             'cron-enable' => [1, 1],
             'cron-disable' => [1, 1],
             'cron-run' => [1, 1],
@@ -444,7 +446,7 @@ function dashboard_command(string $operation, array $arguments = [], bool $assum
                 throw new RuntimeException('A site key and secret are required.');
             }
         }
-        if (in_array($action, ['cron-enable', 'cron-disable', 'cron-run', 'cron-delete', 'cron-edit-website'], true)) {
+        if (in_array($action, ['cron-enable', 'cron-disable', 'cron-run', 'cron-delete', 'cron-edit-website', 'cron-edit'], true)) {
             if (!preg_match('/^[1-9][0-9]{0,8}$/', (string) $arguments[1])) {
                 throw new RuntimeException('Invalid Cron job ID.');
             }
@@ -453,7 +455,7 @@ function dashboard_command(string $operation, array $arguments = [], bool $assum
             $offset = $action === 'cron-add-website' ? 1 : 2;
             $website = (string) ($arguments[$offset] ?? '');
             $schedule = (string) ($arguments[$offset + 1] ?? '');
-            $script = (string) ($arguments[$offset + 2] ?? '');
+            $script = trim((string) ($arguments[$offset + 2] ?? ''), '/');
             $description = (string) ($arguments[$offset + 3] ?? '');
             $enabled = (string) ($arguments[$offset + 4] ?? '');
             if (!dashboard_valid_site_name($website)) {
@@ -462,14 +464,44 @@ function dashboard_command(string $operation, array $arguments = [], bool $assum
             if (strlen($schedule) > 100 || preg_match('/[\r\n]/', $schedule) || !preg_match('/^[0-9*\/, -]+$/', $schedule)) {
                 throw new RuntimeException('Invalid Cron schedule.');
             }
-            if (!preg_match('/^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$/', $script)) {
-                throw new RuntimeException('Invalid Cron script.');
+            if ($script === '' || strlen($script) > 128 || str_contains($script, '..') || !preg_match('/^[A-Za-z0-9][A-Za-z0-9_.-]*(?:\/[A-Za-z0-9][A-Za-z0-9_.-]*)*$/', $script)) {
+                throw new RuntimeException('Invalid Cron script path.');
             }
             if (strlen($description) > 200 || preg_match('/[\r\n\t]/', $description)) {
                 throw new RuntimeException('Invalid Cron description.');
             }
             if (!in_array($enabled, ['yes', 'no'], true)) {
                 throw new RuntimeException('Invalid Cron status.');
+            }
+        }
+        if ($action === 'cron-add-system' || $action === 'cron-edit') {
+            $offset = $action === 'cron-add-system' ? 1 : 2;
+            $cuser = (string) ($arguments[$offset] ?? '');
+            $schedule = (string) ($arguments[$offset + 1] ?? '');
+            $description = (string) ($arguments[$offset + 2] ?? '');
+            $enabled = (string) ($arguments[$offset + 3] ?? '');
+            $cflag = (string) ($arguments[$offset + 4] ?? '');
+            $ccmd = trim(str_replace("\r", '', (string) ($stdin_input ?? '')));
+            if ($cflag !== '--command-stdin') {
+                throw new RuntimeException('Invalid Cron command payload.');
+            }
+            if (!preg_match('/^[a-z_][a-z0-9_-]{0,31}\$?$/', $cuser)) {
+                throw new RuntimeException('Invalid Linux user for Cron job.');
+            }
+            if (strlen($schedule) > 100 || preg_match('/[\r\n]/', $schedule) || !preg_match('/^[0-9*\/, -]+$/', $schedule)) {
+                throw new RuntimeException('Invalid Cron schedule.');
+            }
+            if (strlen($description) > 200 || preg_match('/[\r\n\t]/', $description)) {
+                throw new RuntimeException('Invalid Cron description.');
+            }
+            if (!in_array($enabled, ['yes', 'no'], true)) {
+                throw new RuntimeException('Invalid Cron status.');
+            }
+            if ($ccmd === '' || strlen($ccmd) > 4096 || str_contains($ccmd, "\n") || str_contains($ccmd, '..')) {
+                throw new RuntimeException('Invalid Cron command.');
+            }
+            if (!preg_match('/^\/usr\/bin\/(php([0-9]+(\.[0-9]+)?)?|python3(\.[0-9]+)?|curl|wget|perl|ruby)(\s|$)/', $ccmd)) {
+                throw new RuntimeException('Command must start with an allowed executable (/usr/bin/php*, python3*, curl, wget, perl, or ruby).');
             }
         }
     }

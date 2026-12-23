@@ -165,17 +165,31 @@ $read_only = dashboard_config('DASHBOARD_READ_ONLY', '0') === '1';
                 </div>
                 <div class="two-column cron-layout">
                     <section class="panel">
-                        <div class="panel-heading"><div><h3>Managed jobs</h3><p class="muted">Run, pause, inspect or remove a website job by its trusted ID.</p></div><button class="button button-ghost" type="button" data-cron-refresh>Refresh</button></div>
-                        <div class="table-wrap"><table><thead><tr><th>ID</th><th>User</th><th>Schedule</th><th>Status</th><th>Last run</th><th>Actions</th></tr></thead><tbody data-cron-jobs><tr><td colspan="6" class="empty-state">Loading…</td></tr></tbody></table></div>
+                        <div class="panel-heading"><div><h3>Managed jobs</h3><p class="muted">View, edit, run, pause, or delete Website and System Cron jobs by ID.</p></div><button class="button button-ghost" type="button" data-cron-refresh>Refresh</button></div>
+                        <div class="table-wrap"><table><thead><tr><th>ID</th><th>User</th><th>Type</th><th>Schedule</th><th>Status</th><th>Last run</th><th>Actions</th></tr></thead><tbody data-cron-jobs><tr><td colspan="7" class="empty-state">Loading…</td></tr></tbody></table></div>
                     </section>
                     <section class="panel cron-form-panel">
-                        <h3 data-cron-form-title>Add Website Cron Job</h3>
-                        <p class="muted">The command is generated from the selected website and script filename.</p>
+                        <h3 data-cron-form-title>Add Cron Job</h3>
+                        <p class="muted" data-cron-form-note>Create or edit Website script jobs or System / Custom command jobs.</p>
                         <form class="stack-form" data-cron-form>
                             <input type="hidden" data-cron-edit-id value="">
-                            <label>Website<input type="text" data-cron-website maxlength="253" required placeholder="example.com"></label>
+                            <label>Job Type
+                                <select data-cron-mode>
+                                    <option value="website">Website Script (runs as website owner)</option>
+                                    <option value="command">System / Custom Command (password required)</option>
+                                </select>
+                            </label>
+                            <div data-cron-website-fields>
+                                <label>Website<input type="text" data-cron-website list="cron-website-options" maxlength="253" required placeholder="example.com"></label>
+                                <datalist id="cron-website-options" data-cron-website-options></datalist>
+                                <label>Script path under document root<input type="text" data-cron-script maxlength="128" required placeholder="cron.php or scripts/sync.php"></label>
+                            </div>
+                            <div data-cron-command-fields hidden>
+                                <label>Run as Linux user<input type="text" data-cron-user maxlength="32" placeholder="root or www-data"></label>
+                                <label>Command<input type="text" data-cron-command maxlength="4096" placeholder="/usr/bin/php8.3 /var/www/example.com/public/artisan schedule:run"></label>
+                                <p class="muted section-spacer-sm">Allowed executables: <code>/usr/bin/php*</code>, <code>python3*</code>, <code>curl</code>, <code>wget</code>, <code>perl</code>, <code>ruby</code>. Shell operators are blocked.</p>
+                            </div>
                             <label>Schedule<select data-cron-schedule><option value="* * * * *">Every Minute</option><option value="*/5 * * * *" selected>Every 5 Minutes</option><option value="*/10 * * * *">Every 10 Minutes</option><option value="*/15 * * * *">Every 15 Minutes</option><option value="*/30 * * * *">Every 30 Minutes</option><option value="0 * * * *">Every Hour</option><option value="0 0 * * *">Every Day</option><option value="0 0 * * 0">Every Week</option><option value="0 0 1 * *">Every Month</option><option value="custom">Custom Cron Expression</option></select><input type="text" data-cron-custom-schedule maxlength="100" placeholder="*/5 * * * *" hidden></label>
-                            <label>Script filename<input type="text" data-cron-script maxlength="128" required placeholder="cron.php"></label>
                             <label>Description<input type="text" data-cron-description maxlength="200" placeholder="Process orders"></label>
                             <label class="checkbox-label"><input type="checkbox" data-cron-enabled checked> Enabled</label>
                             <div><button class="button button-primary" type="submit">Save Cron Job</button><button class="button button-secondary" type="button" data-cron-cancel hidden>Cancel Edit</button></div>
@@ -641,6 +655,6 @@ $read_only = dashboard_config('DASHBOARD_READ_ONLY', '0') === '1';
 </div>
 
 <div class="toast" data-toast role="status" aria-live="polite"></div>
-<script src="assets/js/dashboard.js?v=5" defer></script>
+<script src="assets/js/dashboard.js?v=6" defer></script>
 </body>
 </html>

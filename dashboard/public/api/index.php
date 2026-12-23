@@ -119,10 +119,18 @@ $requires_confirmation = in_array($action, [
     'sftp-user-add', 'sftp-user-remove', 'sftp-repair-permissions',
     'update-check', 'update-security', 'update-all', 'update-serverctl',
     'password-change', 'totp-add', 'totp-enable', 'totp-remove', 'totp-disable', 'dashboard-config-set', 'serverctl-config-set',
-    'bot-protection-set', 'cron-add-website', 'cron-edit-website', 'cron-enable', 'cron-disable', 'cron-run', 'cron-delete',
+    'bot-protection-set', 'cron-add-website', 'cron-edit-website', 'cron-add-system', 'cron-edit', 'cron-enable', 'cron-disable', 'cron-run', 'cron-delete',
 ], true);
 if ($requires_confirmation && (string) ($_POST['confirmed'] ?? '') !== '1') {
     dashboard_json_response(['status' => 'error', 'message' => 'Confirmation is required for this action.'], 409);
+}
+
+$cron_target_is_system = false;
+if (in_array($action, ['cron-enable', 'cron-disable', 'cron-run', 'cron-delete'], true) && preg_match('/^[1-9][0-9]{0,8}$/', $target)) {
+    $cron_rec = '/var/lib/serverctl/cron/jobs/' . $target . '.conf';
+    if (is_readable($cron_rec) && preg_match('/^TYPE=system$/m', (string) file_get_contents($cron_rec)) === 1) {
+        $cron_target_is_system = true;
+    }
 }
 
 $key_param = trim((string) ($_POST['key'] ?? ''));
@@ -131,7 +139,9 @@ $requires_reauth = in_array($action, [
     'nginx-block-save', 'nginx-restore', 'nginx-backup-delete',
     'firewall-remove', 'update-security', 'update-all', 'update-serverctl',
     'password-change', 'totp-add', 'totp-enable', 'totp-remove', 'totp-disable',
-], true) || ($action === 'dashboard-config-set' && $key_param === 'read-only');
+    'cron-add-system', 'cron-edit',
+], true) || ($action === 'dashboard-config-set' && $key_param === 'read-only')
+  || ($cron_target_is_system || (in_array($action, ['cron-enable', 'cron-disable', 'cron-run', 'cron-delete'], true) && (string) ($_POST['job_type'] ?? '') === 'system'));
 
 if ($requires_reauth && !dashboard_verify_current_password($current_password)) {
     dashboard_audit($action, 'REAUTH_FAILED', $target);
@@ -144,6 +154,8 @@ $secret = (string) ($_POST['secret'] ?? '');
 $website = trim((string) ($_POST['website'] ?? ''));
 $schedule = trim((string) ($_POST['schedule'] ?? ''));
 $script = trim((string) ($_POST['script'] ?? ''));
+$cron_user = trim((string) ($_POST['user'] ?? ''));
+$cron_command = trim(str_replace("\r\n", "\n", (string) ($_POST['command'] ?? '')));
 $description = trim((string) ($_POST['description'] ?? ''));
 $enabled = (string) ($_POST['enabled'] ?? 'yes');
 $php_version = trim((string) ($_POST['php_version'] ?? ''));
@@ -214,6 +226,8 @@ try {
             'bot-protection-set' => ['bot-protection-set', $provider, $site_key, '--secret-stdin'],
             'cron-add-website' => ['cron-add-website', $website, $schedule, $script, $description, $enabled],
             'cron-edit-website' => ['cron-edit-website', $target, $website, $schedule, $script, $description, $enabled],
+            'cron-add-system' => ['cron-add-system', $cron_user, $schedule, $description, $enabled, '--command-stdin'],
+            'cron-edit' => ['cron-edit', $target, $cron_user, $schedule, $description, $enabled, '--command-stdin'],
             'website-add' => ['website-add', $target, $php_version, $folder],
             'website-root' => ['website-root', $target, $folder],
             'website-php-set' => ['website-php-set', $target, $php_version],
@@ -246,6 +260,12 @@ try {
             $stdin_input = $policy_param;
         } elseif ($action === 'cron-add-website') {
             $audit_target = $website;
+        } elseif ($action === 'cron-add-system') {
+            $stdin_input = $cron_command;
+            $audit_target = 'system:' . $cron_user;
+        } elseif ($action === 'cron-edit') {
+            $stdin_input = $cron_command;
+            $audit_target = 'cron#' . $target . ':' . $cron_user;
         } elseif ($action === 'nginx-block-test' || $action === 'nginx-block-save') {
             $stdin_input = $block_content;
             $audit_target = $block_type . '/' . ($block_type === 'main' ? 'nginx.conf' : $block_name);

@@ -539,7 +539,7 @@ cron_job_json() {
     document_root=$(record_get "$website_record" DOCUMENT_ROOT || true)
     if ((${#editable_parts[@]} == 2)) && [[ -n "$document_root" && "${editable_parts[1]}" == "$document_root/"* ]]; then
       editable_script=${editable_parts[1]#"$document_root/"}
-      [[ "$editable_script" =~ ^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$ ]] || editable_script=''
+      ((${#editable_script} <= 128)) && [[ "$editable_script" =~ ^[A-Za-z0-9][A-Za-z0-9_.-]*(/[A-Za-z0-9][A-Za-z0-9_.-]*)*$ && "$editable_script" != *'..'* ]] || editable_script=''
     fi
   fi
   printf '{"id":%s,"user":%s,"schedule":%s,"command":%s,"description":%s,"status":%s,"enabled":%s,"type":%s,"website":%s,"editable_script":%s,"last_run":%s,"last_exit_code":%s,"last_status":%s,"next_run":%s}' \
@@ -735,7 +735,8 @@ cron_script_within_docroot() {
 cron_build_website_command() {
   local website=${1,,} script=$2 record docroot php_version php_path script_path website_user
   validate_site_name "$website" || return 1; record=$(website_record_path "$website"); [[ -f "$record" ]] || return 1
-  [[ "$script" =~ ^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$ && "$script" != *'..'* ]] || return 1
+  script=${script#/}; script=${script%/}
+  ((${#script} >= 1 && ${#script} <= 128)) && [[ "$script" =~ ^[A-Za-z0-9][A-Za-z0-9_.-]*(/[A-Za-z0-9][A-Za-z0-9_.-]*)*$ && "$script" != *'..'* ]] || return 1
   docroot=$(record_get "$record" DOCUMENT_ROOT || printf '%s/%s/public' "$WEB_ROOT" "$website"); [[ "$docroot" == "$WEB_ROOT/"* && "$docroot" != *'..'* ]] || return 1
   script_path="$docroot/$script"; cron_script_within_docroot "$docroot" "$script_path" || return 1
   php_version=$(record_get "$record" PHP_VERSION || printf '%s' "$DEFAULT_PHP_VERSION"); php_path="/usr/bin/php$php_version"
@@ -859,8 +860,24 @@ cmd_cron() {
           [[ -n "$schedule" && -n "$script" ]] || die 'Website Cron requires --schedule and --script.' "$EXIT_INVALID_ARGUMENT"
           require_root; add_cron_website_job "$domain" "$schedule" "$script" "$description" "$enabled"
           ;;
+        edit)
+          (($# >= 2)) || die 'cron website edit requires ID and DOMAIN.' "$EXIT_INVALID_ARGUMENT"
+          local job_id=$1 domain=${2,,} schedule='' script='' description='' enabled=yes; shift 2
+          while (($#)); do
+            case "$1" in
+              --schedule) (($# >= 2)) || die '--schedule requires a value.' "$EXIT_INVALID_ARGUMENT"; schedule=$2; shift 2;;
+              --script) (($# >= 2)) || die '--script requires a value.' "$EXIT_INVALID_ARGUMENT"; script=$2; shift 2;;
+              --description) (($# >= 2)) || die '--description requires a value.' "$EXIT_INVALID_ARGUMENT"; description=$2; shift 2;;
+              --disabled) enabled=no; shift;;
+              --enabled) enabled=yes; shift;;
+              *) die "Unknown website cron edit argument: $1" "$EXIT_INVALID_ARGUMENT";;
+            esac
+          done
+          [[ -n "$schedule" && -n "$script" ]] || die 'Website Cron edit requires --schedule and --script.' "$EXIT_INVALID_ARGUMENT"
+          require_root; update_cron_website_job "$job_id" "$domain" "$schedule" "$script" "$description" "$enabled"
+          ;;
         list) require_root; get_cron_jobs;;
-        *) die 'Usage: serverctl cron website <add|list>.' "$EXIT_INVALID_ARGUMENT";;
+        *) die 'Usage: serverctl cron website <add|edit|list>.' "$EXIT_INVALID_ARGUMENT";;
       esac;;
     restore) (($# == 1)) || die 'cron restore requires a backup name.' "$EXIT_INVALID_ARGUMENT"; require_root; cron_restore_configuration "$1";;
     _run-scheduled) (($# == 1)) || return "$EXIT_INVALID_ARGUMENT"; cron_scheduled_run "$1";;

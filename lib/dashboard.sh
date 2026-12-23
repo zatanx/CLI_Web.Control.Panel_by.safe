@@ -929,18 +929,17 @@ dashboard_cron_status() {
   printf '{"status":"success","data":%s}\n' "$(cron_status_json)"
 }
 
-dashboard_require_website_cron_job() {
+dashboard_require_cron_job() {
   local id=${1:-} record
   cron_valid_id "$id" || die 'Invalid Cron job ID.' "$EXIT_VALIDATION"
   record=$(cron_record_path "$id")
   [[ -f "$record" ]] || die 'Cron job not found.' "$EXIT_VALIDATION"
-  [[ "$(record_get "$record" TYPE || true)" == website ]] || die 'System Cron jobs must be managed from the CLI.' "$EXIT_PERMISSION"
 }
 
 dashboard_cron_logs() {
   require_root
   local id=${1:-} lines=${2:-100} file line first=1
-  dashboard_require_website_cron_job "$id"
+  dashboard_require_cron_job "$id"
   [[ "$lines" =~ ^(50|100|500)$ ]] || die 'Invalid Cron log limit.' "$EXIT_VALIDATION"
   file=$(cron_log_path "$id")
   printf '{"status":"success","data":['
@@ -1190,12 +1189,37 @@ dashboard_action() {
         die 'bot-protection-set requires PROVIDER SITE_KEY <--secret SECRET|--secret-stdin>.' "$EXIT_INVALID_ARGUMENT"
       fi
       ;;
-    cron-add-website) (($# == 5)) || die 'cron-add-website requires WEBSITE SCHEDULE SCRIPT DESCRIPTION ENABLED.' "$EXIT_INVALID_ARGUMENT"; add_cron_website_job "$1" "$2" "$3" "$4" "$5" ;;
-    cron-edit-website) (($# == 6)) || die 'cron-edit-website requires ID WEBSITE SCHEDULE SCRIPT DESCRIPTION ENABLED.' "$EXIT_INVALID_ARGUMENT"; update_cron_website_job "$1" "$2" "$3" "$4" "$5" "$6" ;;
-    cron-enable) (($# == 1)) || die 'cron-enable requires one ID.' "$EXIT_INVALID_ARGUMENT"; dashboard_require_website_cron_job "$1"; enable_cron_job "$1" ;;
-    cron-disable) (($# == 1)) || die 'cron-disable requires one ID.' "$EXIT_INVALID_ARGUMENT"; dashboard_require_website_cron_job "$1"; disable_cron_job "$1" ;;
-    cron-run) (($# == 1)) || die 'cron-run requires one ID.' "$EXIT_INVALID_ARGUMENT"; dashboard_require_website_cron_job "$1"; run_cron_job "$1" ;;
-    cron-delete) (($# == 1)) || die 'cron-delete requires one ID.' "$EXIT_INVALID_ARGUMENT"; dashboard_require_website_cron_job "$1"; delete_cron_job "$1" ;;
+    cron-add-website)
+      (($# == 5)) || die 'cron-add-website requires WEBSITE SCHEDULE SCRIPT DESCRIPTION ENABLED.' "$EXIT_INVALID_ARGUMENT"
+      local c_en_flag=--enabled; [[ "$5" == no ]] && c_en_flag=--disabled
+      job_run_in_root_namespace cron website add "$1" --schedule "$2" --script "$3" --description "$4" "$c_en_flag"
+      ;;
+    cron-edit-website)
+      (($# == 6)) || die 'cron-edit-website requires ID WEBSITE SCHEDULE SCRIPT DESCRIPTION ENABLED.' "$EXIT_INVALID_ARGUMENT"
+      local c_en_flag=--enabled; [[ "$6" == no ]] && c_en_flag=--disabled
+      job_run_in_root_namespace cron website edit "$1" "$2" --schedule "$3" --script "$4" --description "$5" "$c_en_flag"
+      ;;
+    cron-add-system)
+      [[ "$#" -eq 5 && "${5:-}" == --command-stdin ]] || die 'cron-add-system requires USER SCHEDULE DESCRIPTION ENABLED --command-stdin.' "$EXIT_INVALID_ARGUMENT"
+      local c_cmd='' c_en_flag=--enabled
+      IFS= read -r c_cmd || true
+      c_cmd=${c_cmd%$'\r'}
+      [[ "$4" == no ]] && c_en_flag=--disabled
+      job_run_in_root_namespace cron add --type system --user "$1" --schedule "$2" --command "$c_cmd" --description "$3" "$c_en_flag"
+      ;;
+    cron-edit)
+      [[ "$#" -eq 6 && "${6:-}" == --command-stdin ]] || die 'cron-edit requires ID USER SCHEDULE DESCRIPTION ENABLED --command-stdin.' "$EXIT_INVALID_ARGUMENT"
+      dashboard_require_cron_job "$1"
+      local c_cmd='' c_en_flag=--enabled
+      IFS= read -r c_cmd || true
+      c_cmd=${c_cmd%$'\r'}
+      [[ "$5" == no ]] && c_en_flag=--disabled
+      job_run_in_root_namespace cron edit "$1" --user "$2" --schedule "$3" --command "$c_cmd" --description "$4" "$c_en_flag"
+      ;;
+    cron-enable) (($# == 1)) || die 'cron-enable requires one ID.' "$EXIT_INVALID_ARGUMENT"; dashboard_require_cron_job "$1"; job_run_in_root_namespace cron enable "$1" ;;
+    cron-disable) (($# == 1)) || die 'cron-disable requires one ID.' "$EXIT_INVALID_ARGUMENT"; dashboard_require_cron_job "$1"; job_run_in_root_namespace cron disable "$1" ;;
+    cron-run) (($# == 1)) || die 'cron-run requires one ID.' "$EXIT_INVALID_ARGUMENT"; dashboard_require_cron_job "$1"; job_run_in_root_namespace cron run "$1" ;;
+    cron-delete) (($# == 1)) || die 'cron-delete requires one ID.' "$EXIT_INVALID_ARGUMENT"; dashboard_require_cron_job "$1"; job_run_in_root_namespace cron delete "$1" ;;
     *) die 'Unknown or disallowed dashboard action.' "$EXIT_INVALID_ARGUMENT" ;;
   esac
 }

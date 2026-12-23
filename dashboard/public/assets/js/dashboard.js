@@ -1570,6 +1570,9 @@
     // --- Cron ---
     let cronJobs = [];
     const cronForm = qs('[data-cron-form]');
+    const cronMode = qs('[data-cron-mode]');
+    const cronWebsiteFields = qs('[data-cron-website-fields]');
+    const cronCommandFields = qs('[data-cron-command-fields]');
     const cronSchedule = qs('[data-cron-schedule]');
     const cronCustomSchedule = qs('[data-cron-custom-schedule]');
     const cronEditId = qs('[data-cron-edit-id]');
@@ -1577,14 +1580,39 @@
     const cronCancel = qs('[data-cron-cancel]');
     const cronScheduleValue = () => cronSchedule?.value === 'custom' ? (cronCustomSchedule?.value || '').trim() : (cronSchedule?.value || '');
     const syncCronSchedule = () => { if (cronCustomSchedule) cronCustomSchedule.hidden = cronSchedule?.value !== 'custom'; };
+    const syncCronMode = () => {
+        const isCmd = cronMode?.value === 'command';
+        if (cronWebsiteFields) cronWebsiteFields.hidden = isCmd;
+        if (cronCommandFields) cronCommandFields.hidden = !isCmd;
+        const wInput = qs('[data-cron-website]');
+        const sInput = qs('[data-cron-script]');
+        const uInput = qs('[data-cron-user]');
+        const cInput = qs('[data-cron-command]');
+        if (wInput) wInput.required = !isCmd;
+        if (sInput) sInput.required = !isCmd;
+        if (uInput) uInput.required = isCmd;
+        if (cInput) cInput.required = isCmd;
+    };
+    const populateCronWebsiteOptions = () => {
+        const list = qs('[data-cron-website-options]');
+        if (!list) return;
+        list.replaceChildren();
+        (Array.isArray(websitesCache) ? websitesCache : []).forEach((site) => {
+            if (!site?.domain) return;
+            const opt = document.createElement('option');
+            opt.value = site.domain;
+            list.appendChild(opt);
+        });
+    };
     cronSchedule?.addEventListener('change', syncCronSchedule);
+    cronMode?.addEventListener('change', syncCronMode);
 
     const renderCronDetails = async (job) => {
         const panel = qs('[data-cron-details]');
         if (!panel) return;
         panel.hidden = false;
         setText('[data-cron-detail-description]', job.description || 'No description');
-        setText('[data-cron-detail-user]', `${job.id} / ${job.user}`);
+        setText('[data-cron-detail-user]', `#${job.id} / ${job.user} (${job.type || 'system'})`);
         setText('[data-cron-detail-status]', job.status);
         setText('[data-cron-detail-schedule]', job.schedule);
         setText('[data-cron-detail-command]', job.command);
@@ -1597,12 +1625,31 @@
     };
 
     const beginCronEdit = (job) => {
-        if (job.type !== 'website' || !job.editable_script) { showToast('This Cron command must be edited from serverctl CLI.', true); return; }
+        const useWebsiteScript = job.type === 'website' && Boolean(job.editable_script);
         if (cronEditId) cronEditId.value = String(job.id);
-        if (cronFormTitle) cronFormTitle.textContent = `Edit Website Cron Job #${job.id}`;
+        if (cronMode) {
+            cronMode.value = useWebsiteScript ? 'website' : 'command';
+            cronMode.disabled = true;
+        }
+        syncCronMode();
+        if (cronFormTitle) {
+            cronFormTitle.textContent = useWebsiteScript
+                ? `Edit Website Cron Job #${job.id}`
+                : `Edit ${job.type === 'system' ? 'System' : 'Website'} Cron Job #${job.id}`;
+        }
         if (cronCancel) cronCancel.hidden = false;
-        if (qs('[data-cron-website]')) qs('[data-cron-website]').value = job.website || '';
-        if (qs('[data-cron-script]')) qs('[data-cron-script]').value = job.editable_script;
+        const userInput = qs('[data-cron-user]');
+        if (useWebsiteScript) {
+            if (qs('[data-cron-website]')) qs('[data-cron-website]').value = job.website || '';
+            if (qs('[data-cron-script]')) qs('[data-cron-script]').value = job.editable_script || '';
+            if (userInput) userInput.readOnly = false;
+        } else {
+            if (userInput) {
+                userInput.value = job.user || 'root';
+                userInput.readOnly = job.type === 'website';
+            }
+            if (qs('[data-cron-command]')) qs('[data-cron-command]').value = job.command || '';
+        }
         if (qs('[data-cron-description]')) qs('[data-cron-description]').value = job.description || '';
         if (qs('[data-cron-enabled]')) qs('[data-cron-enabled]').checked = job.enabled === 'yes';
         const preset = [...(cronSchedule?.options || [])].find((option) => option.value === job.schedule);
@@ -1615,14 +1662,19 @@
     const resetCronForm = () => {
         cronForm?.reset();
         if (cronEditId) cronEditId.value = '';
-        if (cronFormTitle) cronFormTitle.textContent = 'Add Website Cron Job';
+        if (cronMode) { cronMode.value = 'website'; cronMode.disabled = false; }
+        const userInput = qs('[data-cron-user]');
+        if (userInput) { userInput.value = 'root'; userInput.readOnly = false; }
+        if (cronFormTitle) cronFormTitle.textContent = 'Add Cron Job';
         if (cronSchedule) cronSchedule.value = '*/5 * * * *';
         if (cronCancel) cronCancel.hidden = true;
+        syncCronMode();
         syncCronSchedule();
     };
 
     const renderCron = (data, status) => {
         cronJobs = Array.isArray(data.jobs) ? data.jobs : [];
+        populateCronWebsiteOptions();
         const summary = data.summary || {};
         qsa('[data-cron-summary]').forEach((element) => { element.textContent = String(summary[element.dataset.cronSummary] ?? 0); });
         const service = status?.service ? `${String(status.service).toUpperCase()}: ${String(status.state || 'stopped').toUpperCase()}` : 'Unavailable';
@@ -1630,23 +1682,32 @@
         const root = qs('[data-cron-jobs]');
         if (!root) return;
         root.replaceChildren();
-        if (!cronJobs.length) { root.innerHTML = '<tr><td colspan="6" class="empty-state">No Cron jobs configured.</td></tr>'; return; }
+        if (!cronJobs.length) { root.innerHTML = '<tr><td colspan="7" class="empty-state">No Cron jobs configured.</td></tr>'; return; }
         cronJobs.forEach((job) => {
             const row = document.createElement('tr');
-            [job.id, job.user, job.schedule, job.status, job.last_run || '—'].forEach((value) => { const cell = document.createElement('td'); cell.textContent = escapeText(value); row.appendChild(cell); });
+            const tdId = document.createElement('td'); tdId.textContent = escapeText(job.id);
+            const tdUser = document.createElement('td'); tdUser.className = 'mono-cell'; tdUser.textContent = escapeText(job.user);
+            const tdType = document.createElement('td');
+            const typeBadge = document.createElement('span');
+            typeBadge.className = `badge ${job.type === 'system' ? 'badge-warn' : 'badge-info'}`;
+            typeBadge.textContent = job.type === 'system' ? 'System' : 'Website';
+            tdType.appendChild(typeBadge);
+            const tdSchedule = document.createElement('td'); tdSchedule.className = 'mono-cell'; tdSchedule.textContent = escapeText(job.schedule);
+            const tdStatus = document.createElement('td');
+            const statusBadge = document.createElement('span');
+            statusBadge.className = `badge ${job.enabled === 'yes' ? 'badge-ok' : ''}`;
+            statusBadge.textContent = escapeText(job.status);
+            tdStatus.appendChild(statusBadge);
+            const tdLast = document.createElement('td'); tdLast.textContent = escapeText(job.last_run || '—');
             const actions = document.createElement('td'); actions.className = 'cron-actions';
             const addAction = (label, action, danger = false) => { const button = document.createElement('button'); button.type = 'button'; button.className = `button ${danger ? 'button-danger' : 'button-secondary'} button-small`; button.textContent = label; button.dataset.cronAction = action; button.dataset.cronId = String(job.id); actions.appendChild(button); };
-            if (job.type === 'website') {
-                addAction('View', 'view');
-                if (job.editable_script) addAction('Edit', 'edit');
-                addAction(job.enabled === 'yes' ? 'Disable' : 'Enable', job.enabled === 'yes' ? 'disable' : 'enable');
-                addAction('Run Now', 'run');
-                addAction('Delete', 'delete', true);
-            } else {
-                const badge = document.createElement('span'); badge.className = 'badge badge-info'; badge.textContent = 'System (CLI only)';
-                actions.appendChild(badge);
-            }
-            row.appendChild(actions); root.appendChild(row);
+            addAction('View', 'view');
+            addAction('Edit', 'edit');
+            addAction(job.enabled === 'yes' ? 'Disable' : 'Enable', job.enabled === 'yes' ? 'disable' : 'enable');
+            addAction('Run Now', 'run');
+            addAction('Delete', 'delete', true);
+            row.append(tdId, tdUser, tdType, tdSchedule, tdStatus, tdLast, actions);
+            root.appendChild(row);
         });
     };
 
@@ -1666,25 +1727,66 @@
         if (action === 'view') { await renderCronDetails(job); return; }
         if (action === 'edit') { beginCronEdit(job); return; }
         const apiAction = `cron-${action}`;
-        const message = action === 'delete' ? 'This Cron job will be permanently removed. Continue?' : action === 'run' ? 'Run this trusted Cron job now?' : `${action[0].toUpperCase()}${action.slice(1)} this Cron job?`;
-        const confirmRes = await showConfirmModal(message);
+        const isSystem = job.type === 'system';
+        const message = action === 'delete'
+            ? `This ${isSystem ? 'System' : 'Website'} Cron job (#${job.id}) will be permanently removed. Continue?`
+            : action === 'run'
+                ? `Run ${isSystem ? 'System' : 'Website'} Cron job #${job.id} now?`
+                : `${action[0].toUpperCase()}${action.slice(1)} ${isSystem ? 'System' : 'Website'} Cron job #${job.id}?`;
+        const confirmRes = await showConfirmModal(message, isSystem);
         if (!confirmRes.ok) return;
         button.disabled = true;
-        try { await apiPost(apiAction, button.dataset.cronId, true); showToast('Cron action completed.'); await loadCron(); }
-        catch (error) { showToast(error.message, true); }
+        try {
+            const extra = isSystem ? { job_type: 'system', current_password: confirmRes.password } : {};
+            await apiPost(apiAction, button.dataset.cronId, true, extra);
+            showToast('Cron action completed.');
+            await loadCron();
+        } catch (error) { showToast(error.message, true); }
         finally { button.disabled = false; }
     });
     cronForm?.addEventListener('submit', async (event) => {
         event.preventDefault();
         const id = cronEditId?.value || '';
-        const extra = { website: qs('[data-cron-website]')?.value.trim() || '', schedule: cronScheduleValue(), script: qs('[data-cron-script]')?.value.trim() || '', description: qs('[data-cron-description]')?.value.trim() || '', enabled: qs('[data-cron-enabled]')?.checked ? 'yes' : 'no' };
-        if (!extra.schedule || !extra.website || !extra.script) { showToast('Website, schedule and script are required.', true); return; }
-        const action = id ? 'cron-edit-website' : 'cron-add-website';
-        const confirmRes = await showConfirmModal(id ? 'Save changes to this Cron job?' : 'Create this Website Cron job?');
+        const mode = cronMode?.value || 'website';
+        const schedule = cronScheduleValue();
+        const description = qs('[data-cron-description]')?.value.trim() || '';
+        const enabled = qs('[data-cron-enabled]')?.checked ? 'yes' : 'no';
+        if (!schedule) { showToast('Schedule is required.', true); return; }
+
+        if (mode === 'website') {
+            const extra = {
+                website: qs('[data-cron-website]')?.value.trim() || '',
+                schedule,
+                script: (qs('[data-cron-script]')?.value.trim() || '').replace(/^\/+|\/+$/g, ''),
+                description,
+                enabled,
+            };
+            if (!extra.website || !extra.script) { showToast('Website, schedule and script are required.', true); return; }
+            const action = id ? 'cron-edit-website' : 'cron-add-website';
+            const confirmRes = await showConfirmModal(id ? `Save changes to Website Cron job #${id}?` : 'Create this Website Cron job?');
+            if (!confirmRes.ok) return;
+            try { await apiPost(action, id, true, extra); showToast('Cron job saved.'); resetCronForm(); await loadCron(); }
+            catch (error) { showToast(error.message, true); }
+            return;
+        }
+
+        const user = qs('[data-cron-user]')?.value.trim() || '';
+        const command = qs('[data-cron-command]')?.value.trim() || '';
+        if (!user || !command) { showToast('Linux user, schedule, and command are required.', true); return; }
+        const action = id ? 'cron-edit' : 'cron-add-system';
+        const confirmRes = await showConfirmModal(
+            id ? `Save changes to Cron job #${id} (runs as ${user})?` : `Create new System Cron job running as ${user}?`,
+            true,
+        );
         if (!confirmRes.ok) return;
-        try { await apiPost(action, id, true, extra); showToast('Cron job saved.'); resetCronForm(); await loadCron(); }
-        catch (error) { showToast(error.message, true); }
+        try {
+            await apiPost(action, id, true, { user, schedule, command, description, enabled, current_password: confirmRes.password });
+            showToast('Cron job saved.');
+            resetCronForm();
+            await loadCron();
+        } catch (error) { showToast(error.message, true); }
     });
+    syncCronMode();
     syncCronSchedule();
 
     // --- Settings & 2FA ---
